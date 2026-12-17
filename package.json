@@ -1,0 +1,15 @@
+{
+  "name": "autonpms",
+  "version": "0.1.0",
+  "private": true,
+  "description": "NPMS read-only inspection tool for local defect automation",
+  "type": "module",
+  "scripts": {
+    "npms:login": "node src/cli.js login",
+    "npms:check": "node src/cli.js check",
+    "npms:snapshot": "node src/cli.js snapshot"
+  },
+  "dependencies": {
+    "playwright": "^1.52.0"
+  }
+}
