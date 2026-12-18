@@ -30,5 +30,12 @@ export const config = {
   artifactDir: path.resolve(value('NPMS_ARTIFACT_DIR', 'artifacts/npms')),
   headless: value('NPMS_HEADLESS', 'false').toLowerCase() === 'true',
   timeoutMs: Number(value('NPMS_TIMEOUT_MS', '30000')),
-  limit: Number(value('NPMS_LIMIT', '20'))
+  limit: Number(value('NPMS_LIMIT', '20')),
+  dingTalkWebhook: value('DINGTALK_WEBHOOK', ''),
+  dingTalkSecret: value('DINGTALK_SECRET', ''),
+  dingTalkTimeoutMs: Number(value('DINGTALK_TIMEOUT_MS', '10000')),
+  dingTalkAtMobiles: value('DINGTALK_AT_MOBILES', '')
+    .split(',')
+    .map((mobile) => mobile.trim())
+    .filter(Boolean)
 };
