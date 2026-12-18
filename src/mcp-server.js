@@ -44,8 +44,8 @@ function getRepositories() {
 }
 
 function getDevelopmentBranch(id) {
-  const initials = String(config.userInitials || '').trim().toUpperCase();
-  if (!/^[A-Z]+$/.test(initials)) {
+  const initials = String(config.userInitials || '').trim().toLowerCase();
+  if (!/^[a-z]+$/.test(initials)) {
     throw new Error('未配置用户姓名拼音首字母，请先通过 Agent 调用 configure_autonpms 设置 userInitials。');
   }
   return `bugfix/${initials}-${id}`;
@@ -113,7 +113,7 @@ server.registerTool('configure_autonpms', {
     ...(input.pollIntervalMs === undefined ? {} : { NPMS_POLL_INTERVAL_MS: input.pollIntervalMs }),
     ...(input.autoWonderWorkspaceId === undefined ? {} : { AUTOWONDER_WORKSPACE_ID: input.autoWonderWorkspaceId }),
     ...(input.autoWonderAgentId === undefined ? {} : { AUTOWONDER_AGENT_ID: input.autoWonderAgentId }),
-    ...(input.userInitials === undefined ? {} : { AUTONPMS_USER_INITIALS: input.userInitials.toUpperCase() }),
+    ...(input.userInitials === undefined ? {} : { AUTONPMS_USER_INITIALS: input.userInitials.toLowerCase() }),
     NPMS_REPOSITORIES: JSON.stringify(input.repositories),
     NPMS_BUG_FILTERS: JSON.stringify(input.bugFilters),
     ...(input.dingTalkRobotCode === undefined ? {} : { DINGTALK_ROBOT_CODE: input.dingTalkRobotCode }),
@@ -243,8 +243,11 @@ server.registerTool('confirm_workitem_creation', {
   const state = await readState();
   const bug = getBug(state, id);
   const analysis = bug.analysis;
-  if (!analysis || !['awaiting-create-approval', 'pending-notification'].includes(analysis.status)) {
-    throw new Error('该缺陷尚未完成分析，或当前不在等待建单确认状态。');
+  if (!analysis || analysis.status !== 'awaiting-create-approval' || analysis.notification?.sent !== true) {
+    throw new Error('钉钉建单确认提示尚未成功发送，禁止创建 AutoWonder 工单。请先调用 notify_analysis 并确认发送成功。');
+  }
+  if (approved && (!config.autoWonderWorkspaceId || !config.autoWonderAgentId)) {
+    throw new Error('未配置 AutoWonder 工作空间或数字员工，无法自动启动交付。请先通过 Agent 调用 configure_autonpms 设置 autoWonderWorkspaceId 和 autoWonderAgentId。');
   }
   analysis.approval = { approved, comment: comment || '', at: new Date().toISOString() };
   analysis.status = approved ? 'create-approved' : 'create-rejected';
@@ -265,7 +268,8 @@ server.registerTool('confirm_workitem_creation', {
       priority: 2,
       contentMd,
       document: { filename: `npms-${id}-analysis.md`, contentMd, sourcePath: analysis.documentPath },
-      suggestedAgentId: config.autoWonderAgentId || null
+      suggestedAgentId: config.autoWonderAgentId || null,
+      deliveryReady: Boolean(config.autoWonderWorkspaceId && config.autoWonderAgentId)
     }
   });
 }));
@@ -310,11 +314,14 @@ server.registerTool('notify_analysis', {
     text: [
       `### NPMS #${id} 待确认建单`,
       `[${bug.title || id}](${bug.href})`,
-      analysis.summary,
-      '#### 建议仓库及目标分支', ...analysis.repositories.map((repo) => `- ${repo.path} (${repo.branch})`),
+      '#### 待修复问题', analysis.summary,
+      '#### 分析结论', analysis.analysis,
+      `#### 开发分支\n${analysis.developmentBranch || getDevelopmentBranch(id)}`,
+      '#### 建议仓库及目标分支', ...analysis.repositories.map((repo) => `- ${repo.path} (${repo.branch})：${repo.reason}`),
       '#### 验收标准', ...analysis.acceptanceCriteria.map((criterion) => `- ${criterion}`),
+      '#### 待确认事项', ...(analysis.uncertainties.length ? analysis.uncertainties.map((item) => `- ${item}`) : ['- 无']),
       `本地分析文档：${analysis.documentPath}`,
-      '请人工确认是否建单。'
+      '请人工确认修复方案、仓库、目标分支和开发分支后，再确认是否建单。'
     ].join('\n\n')
   };
   try {
