@@ -148,8 +148,11 @@ DINGTALK_AT_MOBILES=13800000000,13900000000
 | `notify_analysis` | 发送钉钉建单确认提示 |
 | `confirm_workitem_creation` | 记录真人建单确认并生成 AutoWonder 请求 |
 | `record_workitem_created` | 回写 AutoWonder 工单编号 |
+| `record_workitem_status` | 保存 AutoWonder 交付状态 |
+| `save_validation` | 保存开发分支验收结果 |
+| `notify_validation` | 发送待确认合入提示 |
 
-缺陷分析保存到 `artifacts/npms/analysis/<缺陷编号>.md`。状态依次为 `pending-analysis`、`pending-notification`、`awaiting-create-approval`、`create-approved` 和 `workitem-created`，拒绝建单时为 `create-rejected`。多个缺陷可以同时等待人工确认。巡检或状态更新异常退出后，如果 `state.lock` 仍然存在，在确认其中记录的进程已退出后可以移除该文件。
+缺陷分析保存到 `artifacts/npms/analysis/<缺陷编号>.md`。状态依次为 `pending-analysis`、`pending-notification`、`awaiting-create-approval`、`create-approved`、`workitem-created`、`workitem-in-progress`、`pending-validation` 和 `pending-merge-approval`，拒绝建单、交付取消或验收失败时分别为 `create-rejected`、`workitem-canceled` 和 `validation-failed`。多个缺陷可以同时等待人工确认。巡检或状态更新异常退出后，如果 `state.lock` 仍然存在，在确认其中记录的进程已退出后可以移除该文件。
 
 `confirm_workitem_creation` 只有在钉钉通知返回 `sent=true` 且状态为 `awaiting-create-approval` 时才允许通过。通知发送失败时禁止创建工单，必须保留待重试状态。返回的工单请求应交给 AutoWonder MCP 执行。创建工单时先上传需求文档，再分配数字员工，最后调用 `record_workitem_created`。自动验收、Git 合入及 NPMS 回写仍待接入。
 

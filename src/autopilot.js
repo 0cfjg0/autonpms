@@ -13,7 +13,9 @@ const defaultPrompt = `使用 autonpms 插件完成一次自动巡检和缺陷�
 5. 调用 save_analysis 生成问题分析、候选仓库、验收标准和验证命令。
 6. 对保存成功且需要通知的缺陷调用 notify_analysis。
 7. 只有 notify_analysis 返回 sent=true 才算完成提示。notify_analysis 返回失败、未配置或异常时立即停止该缺陷处理，不调用 confirm_workitem_creation，不创建 AutoWonder 工单。
-8. 自动驾驶模式绝不调用 confirm_workitem_creation，不创建 AutoWonder 工单，不修改代码，不执行 Git 提交。
+8. 对状态为 workitem-created 或 workitem-in-progress 的缺陷，使用 AutoWonder MCP 查询工单和交付进度，并调用 record_workitem_status 保存状态。
+9. 对状态为 pending-validation 且交付已完成的缺陷，在 configured repository 的 developmentBranch 上执行验收标准中的命令，调用 save_validation 保存结果。通过后调用 notify_validation。
+10. 自动驾驶模式绝不调用 confirm_workitem_creation，不创建 AutoWonder 工单，不修改代码，不执行 Git 提交或合入。
 
 完成后用中文简要汇总处理数量和失败原因。`;
 

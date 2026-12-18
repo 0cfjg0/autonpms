@@ -18,6 +18,8 @@ description: 巡检 NPMS 指派给当前用户的未解决缺陷、分析缺陷�
 5. 用户已授权发送钉钉通知时，对 `pending-notification` 的缺陷调用 `notify_analysis`。只有返回 `sent=true` 才能继续，失败、未配置或异常时必须停止该缺陷流程并保留待重试状态，禁止调用 AutoWonder 创建工具。成功后状态为 `awaiting-create-approval`，可同时等待多个缺陷。
 6. 收到真人建单确认后调用 `confirm_workitem_creation`。该工具只接受 `awaiting-create-approval` 且通知发送成功的缺陷。`approved=false` 结束当前建单流程。`approved=true` 返回 AutoWonder 工单标题、正文和待上传文档。
 7. 使用 AutoWonder MCP 创建工单时传入 `workType=BUG`、返回的 `title`、`contentMd`、`priority` 和 `workspaceId`。先创建未分配工单，再调用 `upload_workitem_document` 上传返回的 Markdown 文档。文档上传成功后必须立即调用 `assign_workitem`，传入 `assigneeType=AGENT`、`assigneeRef=suggestedAgentId` 和工作空间，启动数字员工交付。没有完成分配时不要报告工单流程完成。最后调用 `record_workitem_created` 保存 AutoWonder 工单编号。创建结果未知时查询或复用已返回的工单，不要重复创建。
+8. 对 `workitem-created` 或 `workitem-in-progress` 状态的缺陷，使用 AutoWonder MCP 的 `get_workitem` 和 `get_workitem_delivery_progress` 查询状态，然后调用 `record_workitem_status`。交付状态为 DONE 后进入验证。
+9. 在 `developmentBranch` 上执行需求文档中的验收标准和测试命令。调用 `save_validation` 保存每条命令、结果输出和证据。必须确认当前分支与 `developmentBranch` 完全一致。通过后调用 `notify_validation` 发送待确认合入提示，失败则保留待重试状态。
 
 此阶段已实现缺陷分析、需求文档、钉钉建单确认和 AutoWonder 建单编排。修复、自动验收、合入和 NPMS 回写需要后续工作流及人工确认。
 

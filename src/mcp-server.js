@@ -296,6 +296,110 @@ server.registerTool('record_workitem_created', {
   return result({ id, workitemId, workspaceId, status: analysis.status });
 }));
 
+server.registerTool('record_workitem_status', {
+  description: '保存宿主 Agent 从 AutoWonder 查询到的工单交付状态和进度摘要。',
+  inputSchema: {
+    id: bugId,
+    statusCategory: z.enum(['NEW', 'IN_PROGRESS', 'PENDING_DECISION', 'DONE', 'CANCELED']),
+    statusName: text.optional(),
+    summary: text.optional(),
+    deliveryUpdatedAt: z.string().datetime().optional()
+  },
+  annotations: { destructiveHint: false, openWorldHint: true }
+}, async ({ id, statusCategory, statusName, summary, deliveryUpdatedAt }) => withStateLock(async () => {
+  const state = await readState();
+  const bug = getBug(state, id);
+  if (!bug.analysis?.workitemId) {
+    throw new Error('该缺陷尚未关联 AutoWonder 工单。');
+  }
+  bug.analysis.delivery = {
+    statusCategory,
+    statusName: statusName || null,
+    summary: summary || '',
+    updatedAt: deliveryUpdatedAt || new Date().toISOString()
+  };
+  if (statusCategory === 'CANCELED') {
+    bug.analysis.status = 'workitem-canceled';
+  } else if (statusCategory === 'DONE') {
+    bug.analysis.status = 'pending-validation';
+  } else if (bug.analysis.status === 'workitem-created') {
+    bug.analysis.status = 'workitem-in-progress';
+  }
+  await saveState(state);
+  return result({ id, workitemId: bug.analysis.workitemId, status: bug.analysis.status, delivery: bug.analysis.delivery });
+}));
+
+server.registerTool('save_validation', {
+  description: '保存宿主 Agent 在缺陷开发分支执行验收后的结果、命令和证据。通过后进入待确认合入状态。',
+  inputSchema: {
+    id: bugId,
+    passed: z.boolean(),
+    branch: text,
+    summary: text,
+    checks: z.array(z.object({ command: text, status: z.enum(['passed', 'failed', 'skipped']), output: z.string().max(10000).optional() })).min(1),
+    evidence: z.array(text)
+  },
+  annotations: { destructiveHint: false, openWorldHint: false }
+}, async ({ id, ...validation }) => withStateLock(async () => {
+  const state = await readState();
+  const bug = getBug(state, id);
+  const analysis = bug.analysis;
+  if (!analysis?.workitemId || !['pending-validation', 'workitem-in-progress'].includes(analysis.status)) {
+    throw new Error('该缺陷当前不在待验证状态，或尚未关联 AutoWonder 工单。');
+  }
+  if (validation.branch !== analysis.developmentBranch) {
+    throw new Error(`验收分支不匹配，应使用 ${analysis.developmentBranch}。`);
+  }
+  const documentPath = path.join(config.artifactDir, 'analysis', `${id}-validation.md`);
+  const markdown = [
+    `# NPMS #${id} 验收记录`,
+    `开发分支：${validation.branch}`,
+    `验收结果：${validation.passed ? '通过' : '未通过'}`,
+    `## 总结\n${validation.summary}`,
+    '## 检查项', ...validation.checks.map((check) => `- [${check.status}] ${check.command}${check.output ? `\n  输出：\n  ${check.output.replaceAll('\n', '\n  ')}` : ''}`),
+    '## 证据', ...validation.evidence.map((item) => `- ${item}`)
+  ].join('\n\n');
+  await fs.mkdir(path.dirname(documentPath), { recursive: true });
+  await fs.writeFile(documentPath, `${markdown}\n`, 'utf8');
+  analysis.validation = { ...validation, documentPath, updatedAt: new Date().toISOString() };
+  analysis.status = validation.passed ? 'pending-merge-approval' : 'validation-failed';
+  await saveState(state);
+  return result({ id, status: analysis.status, documentPath });
+}));
+
+server.registerTool('notify_validation', {
+  description: '发送验收结果和待确认合入提示。仅允许发送已通过验收的工单。',
+  inputSchema: { id: bugId },
+  annotations: { destructiveHint: false, openWorldHint: true }
+}, async ({ id }) => withStateLock(async () => {
+  const state = await readState();
+  const bug = getBug(state, id);
+  const analysis = bug.analysis;
+  if (!analysis?.validation?.passed || analysis.status !== 'pending-merge-approval') {
+    throw new Error('该缺陷尚未通过验收，禁止发送合入确认提示。');
+  }
+  const message = {
+    title: `NPMS #${id} 待确认合入`,
+    text: [
+      `### NPMS #${id} 待确认合入`,
+      `[${bug.title || id}](${bug.href})`,
+      `开发分支：${analysis.developmentBranch}`,
+      `AutoWonder 工单：${analysis.workitemId}`,
+      '#### 验收总结', analysis.validation.summary,
+      '#### 检查项', ...analysis.validation.checks.map((check) => `- ${check.status}：${check.command}`),
+      `验收文档：${analysis.validation.documentPath}`,
+      '请人工确认是否合入目标分支。'
+    ].join('\n\n')
+  };
+  const notification = await notifyMarkdown(message);
+  if (notification.sent) {
+    analysis.validation.notifiedAt = new Date().toISOString();
+    analysis.validation.notification = { sent: true };
+    await saveState(state);
+  }
+  return result({ id, sent: notification.sent, reason: notification.reason, status: analysis.status });
+}));
+
 server.registerTool('notify_analysis', {
   description: '通过已配置的钉钉机器人发送指定缺陷的分析摘要和建单确认提示。发送成功后记录待人工确认状态，失败可重试。',
   inputSchema: { id: bugId },
