@@ -7,6 +7,8 @@ description: 巡检 NPMS 指派给当前用户的未解决缺陷、分析缺陷�
 
 使用 autonpms MCP 服务进行配置、巡检和状态管理，当前宿主 Agent 负责代码分析。
 
+首次配置必须收集用户姓名拼音首字母。每条缺陷的开发分支固定为 `bugfix/{用户首字母}-{bug号}`，并且必须写入需求文档和 AutoWonder 工单正文。
+
 首次使用或 `get_setup_status` 返回 `configured: false` 时，先通过 Agent 一次性询问并调用 `configure_autonpms`。至少收集候选仓库的本地路径和目标分支、NPMS 页面设置、缺陷筛选条件，以及钉钉通知方式。筛选条件支持缺陷编号、优先级、类型、创建人、指派人、状态、标题包含关键词和标题排除关键词，空数组表示不限制。机器人单聊需要 RobotCode、接收人 UserId 和应用 Client ID/Client Secret 或临时 accessToken。不要要求用户手动编辑配置文件，也不要在回复中展示已保存的密钥。配置工具将凭证写入项目 `.npms/settings.json`，该文件受 Git 忽略保护。
 
 1. 调用 `get_setup_status`。配置未完成时先调用 `configure_autonpms`，配置完成后再调用 `scan_bugs` 获取最新未解决缺陷。用户只要求查看历史进度时调用 `list_bugs`。

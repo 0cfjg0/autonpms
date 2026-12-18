@@ -43,6 +43,14 @@ function getRepositories() {
   }
 }
 
+function getDevelopmentBranch(id) {
+  const initials = String(config.userInitials || '').trim().toUpperCase();
+  if (!/^[A-Z]+$/.test(initials)) {
+    throw new Error('未配置用户姓名拼音首字母，请先通过 Agent 调用 configure_autonpms 设置 userInitials。');
+  }
+  return `bugfix/${initials}-${id}`;
+}
+
 function setupStatus() {
   const repositories = getRepositories();
   let filters = {};
@@ -59,6 +67,7 @@ function setupStatus() {
     bugFilters: filters,
     npms: { url: config.npmsUrl, headless: config.headless, limit: config.limit, pollIntervalMs: config.pollIntervalMs },
     autoWonder: { workspaceId: config.autoWonderWorkspaceId || null, agentId: config.autoWonderAgentId || null },
+    userInitials: config.userInitials || null,
     dingTalk: {
       mode: config.dingTalkMode || (robotReady ? 'robot' : config.dingTalkWebhook ? 'webhook' : 'unconfigured'),
       robotConfigured: Boolean(config.dingTalkRobotCode),
@@ -85,6 +94,7 @@ server.registerTool('configure_autonpms', {
     pollIntervalMs: z.number().int().min(1000).optional(),
     autoWonderWorkspaceId: z.number().int().positive().optional(),
     autoWonderAgentId: z.number().int().positive().optional(),
+    userInitials: z.string().regex(/^[A-Za-z]+$/).optional(),
     dingTalkRobotCode: text.optional(),
     dingTalkUserIds: z.array(text).min(1).optional(),
     dingTalkAppKey: text.optional(),
@@ -103,6 +113,7 @@ server.registerTool('configure_autonpms', {
     ...(input.pollIntervalMs === undefined ? {} : { NPMS_POLL_INTERVAL_MS: input.pollIntervalMs }),
     ...(input.autoWonderWorkspaceId === undefined ? {} : { AUTOWONDER_WORKSPACE_ID: input.autoWonderWorkspaceId }),
     ...(input.autoWonderAgentId === undefined ? {} : { AUTOWONDER_AGENT_ID: input.autoWonderAgentId }),
+    ...(input.userInitials === undefined ? {} : { AUTONPMS_USER_INITIALS: input.userInitials.toUpperCase() }),
     NPMS_REPOSITORIES: JSON.stringify(input.repositories),
     NPMS_BUG_FILTERS: JSON.stringify(input.bugFilters),
     ...(input.dingTalkRobotCode === undefined ? {} : { DINGTALK_ROBOT_CODE: input.dingTalkRobotCode }),
@@ -178,6 +189,7 @@ server.registerTool('save_analysis', {
 }, async ({ id, ...analysis }) => withStateLock(async () => {
   const state = await readState();
   const bug = getBug(state, id);
+  const developmentBranch = getDevelopmentBranch(id);
   if (bug.currentlyAssignedOpen !== true || !bug.detail) {
     throw new Error('请先巡检并确认该缺陷仍为未解决状态。');
   }
@@ -195,6 +207,7 @@ server.registerTool('save_analysis', {
   const markdown = [
     `# NPMS #${id} ${bug.title || ''}`,
     `缺陷链接：${bug.href}`,
+    `Development branch: ${developmentBranch}`,
     '## 待修复问题', analysis.summary,
     '## 问题分析', analysis.analysis,
     '## 建议仓库及目标分支', ...analysis.repositories.map((repo) => `- ${repo.path} (${repo.branch})：${repo.reason}`),
@@ -203,7 +216,7 @@ server.registerTool('save_analysis', {
     '## 待确认事项', ...analysis.uncertainties.map((item) => `- ${item}`)
   ].join('\n\n');
   await fs.writeFile(documentPath, `${markdown}\n`, 'utf8');
-  bug.analysis = { ...analysis, documentPath, status: 'pending-notification', updatedAt: new Date().toISOString() };
+  bug.analysis = { ...analysis, developmentBranch, documentPath, status: 'pending-notification', updatedAt: new Date().toISOString() };
   await saveState(state);
   return result({ id, documentPath, status: bug.analysis.status });
 }));
@@ -212,6 +225,7 @@ function workitemContent(bug, analysis) {
   return [
     `# 修复 NPMS 缺陷 #${bug.id}`,
     `缺陷链接：${bug.href}`,
+    `Development branch: ${analysis.developmentBranch || getDevelopmentBranch(bug.id)}`,
     `## 待修复问题\n${analysis.summary}`,
     `## 问题分析\n${analysis.analysis}`,
     `## 建议仓库及目标分支\n${analysis.repositories.map((repo) => `- ${repo.path} (${repo.branch})：${repo.reason}`).join('\n')}`,
@@ -247,6 +261,7 @@ server.registerTool('confirm_workitem_creation', {
       workspaceId: config.autoWonderWorkspaceId || null,
       workType: 'BUG',
       title: `修复 NPMS 缺陷 #${id}：${bug.title || analysis.summary}`,
+      developmentBranch: analysis.developmentBranch || getDevelopmentBranch(id),
       priority: 2,
       contentMd,
       document: { filename: `npms-${id}-analysis.md`, contentMd, sourcePath: analysis.documentPath },
