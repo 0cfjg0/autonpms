@@ -59,7 +59,7 @@ Agent 会收集候选仓库的本地路径和目标分支，在这些仓库中�
 缺陷筛选条件也由 Agent 配置，支持 `ids`、`priorities`、`types`、`creators`、`assignees`、`statuses`、`titleKeywords` 和 `excludeTitleKeywords`。数组为空时不限制对应字段，例如 `titleKeywords: ["实验排课"]` 只处理标题包含该关键词的缺陷。
 
 ```dotenv
-NPMS_REPOSITORIES='[{"path":"D:/documents/code/example-server","branch":"master"}]'
+NPMS_REPOSITORIES='[{"path":"<repository-path>","branch":"<target-branch>"}]'
 NPMS_LIMIT=0
 NPMS_POLL_INTERVAL_MS=300000
 ```

@@ -62,7 +62,8 @@ function setupStatus() {
   const robotReady = Boolean(config.dingTalkRobotCode && config.dingTalkUserIds.length &&
     ((config.dingTalkAppKey && config.dingTalkAppSecret) || config.dingTalkAccessToken));
   return {
-    configured: repositories.length > 0 && robotReady,
+    configured: Boolean(config.npmsUrl) && repositories.length > 0 && robotReady &&
+      Boolean(config.userInitials) && Boolean(config.autoWonderWorkspaceId && config.autoWonderAgentId),
     repositories,
     bugFilters: filters,
     npms: { url: config.npmsUrl, headless: config.headless, limit: config.limit, pollIntervalMs: config.pollIntervalMs },
