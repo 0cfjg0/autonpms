@@ -9,6 +9,7 @@
     "npms:check": "node src/cli.js check",
     "npms:snapshot": "node src/cli.js snapshot",
     "npms:watch": "node src/cli.js watch",
+    "npms:autopilot": "node src/cli.js autopilot",
     "dingtalk:test": "node src/cli.js test-notification",
     "mcp": "node src/mcp-server.js"
   },

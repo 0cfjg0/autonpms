@@ -4,6 +4,7 @@ import { config } from './config.js';
 import { NpmsBrowser } from './npms-browser.js';
 import { inspect, scan } from './inspection.js';
 import { notifyMarkdown } from './dingtalk.js';
+import { runAutopilot } from './autopilot.js';
 
 async function waitForEnter() {
   const input = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -13,8 +14,8 @@ async function waitForEnter() {
 
 async function run() {
   const command = process.argv[2] ?? 'check';
-  if (!['login', 'check', 'snapshot', 'watch', 'test-notification'].includes(command)) {
-    throw new Error(`不支持的命令：${command}。可用命令为 login、check、snapshot、watch、test-notification。`);
+  if (!['login', 'check', 'snapshot', 'watch', 'autopilot', 'test-notification'].includes(command)) {
+    throw new Error(`不支持的命令：${command}。可用命令为 login、check、snapshot、watch、autopilot、test-notification。`);
   }
   if (command === 'test-notification') {
     const notification = await notifyMarkdown({ title: 'autonpms 通知测试', text: '### autonpms 通知测试\n\n钉钉机器人通知链路已接通。' });
@@ -52,6 +53,30 @@ async function run() {
           if (error.name !== 'AbortError') {
             throw error;
           }
+        });
+      }
+    }
+    return;
+  }
+  if (command === 'autopilot') {
+    if (!Number.isFinite(config.pollIntervalMs) || config.pollIntervalMs < 1000) {
+      throw new Error('NPMS_POLL_INTERVAL_MS 必须大于或等于 1000。');
+    }
+    let stopping = false;
+    const controller = new AbortController();
+    const stop = () => { stopping = true; controller.abort(); };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    while (!stopping) {
+      try {
+        const result = await runAutopilot();
+        console.log(`[NPMS] ${new Date().toISOString()} 自动分析完成：${result.result || '已完成。'}`);
+      } catch (error) {
+        console.error(`[NPMS] ${error.message}`);
+      }
+      if (!stopping) {
+        await delay(config.pollIntervalMs, undefined, { signal: controller.signal }).catch((error) => {
+          if (error.name !== 'AbortError') throw error;
         });
       }
     }

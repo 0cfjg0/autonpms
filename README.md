@@ -92,6 +92,18 @@ npm run npms:snapshot
 
 `npm run npms:watch` 每隔 `NPMS_POLL_INTERVAL_MS` 毫秒采集一次，适合后台更新本地缺陷快照。完整的模型分析和钉钉通知由宿主 Agent 调度 Skill 执行。
 
+## 自动巡检和分析
+
+完成首次配置并确认 Claude Code 已登录后，可以运行自动驾驶模式。
+
+```powershell
+npm run npms:autopilot
+```
+
+该进程会按 `NPMS_POLL_INTERVAL_MS` 定时唤起一次 Claude Code。Claude Code 会调用 autonpms MCP 完成巡检、缺陷分析、需求文档生成和钉钉建单提示。每次结果写入 `artifacts/npms/autopilot-last-run.json`。需要后台运行时可使用 Windows 任务计划程序或服务管理器启动该命令。
+
+自动驾驶模式不会自动确认建单，也不会修改代码、提交 Git 或合入分支。收到钉钉确认后，在 Claude Code 会话中继续执行 AutoWonder 建单流程。
+
 配置钉钉机器人后，快照命令可以通知尚未发送过发现通知的缺陷，插件则发送分析完成后的建单确认提示。
 
 ### 企业机器人单聊通知
