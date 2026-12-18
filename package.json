@@ -7,9 +7,14 @@
   "scripts": {
     "npms:login": "node src/cli.js login",
     "npms:check": "node src/cli.js check",
-    "npms:snapshot": "node src/cli.js snapshot"
+    "npms:snapshot": "node src/cli.js snapshot",
+    "npms:watch": "node src/cli.js watch",
+    "dingtalk:test": "node src/cli.js test-notification",
+    "mcp": "node src/mcp-server.js"
   },
   "dependencies": {
-    "playwright": "^1.52.0"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "playwright": "^1.52.0",
+    "zod": "^4.6.7"
   }
 }

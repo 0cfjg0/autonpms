@@ -1,0 +1,12 @@
+{
+  "name": "autonpms",
+  "owner": { "name": "0cfjg0" },
+  "description": "autonpms 本地缺陷处理插件",
+  "plugins": [
+    {
+      "name": "autonpms",
+      "source": "./plugins/autonpms",
+      "description": "NPMS 缺陷巡检及分析工作流"
+    }
+  ]
+}

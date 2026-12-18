@@ -1,6 +1,6 @@
 # autonpms
 
-本项目第一阶段提供 NPMS 的本地只读验证器。它使用 Playwright 持久化浏览器 Profile，支持首次人工登录、复用登录态、读取指派给当前用户的缺陷列表和打开缺陷详情。
+autonpms 是供 Codex 和 Claude Code 使用的本地缺陷巡检插件，包含 MCP 服务与共用 Skill。Playwright 复用 NPMS 浏览器登录态，宿主 Agent 使用自身的模型和认证配置分析缺陷、生成修复与验收文档。
 
 ## 运行环境
 
@@ -11,10 +11,60 @@
 ## 安装
 
 ```powershell
-npm install
+npm ci
 npx playwright install chromium
 Copy-Item .env.example .env
 ```
+
+## 安装插件
+
+在项目根目录运行以下 PowerShell 命令，登记本地插件的运行目录，使安装到客户端缓存的插件仍然共享项目的 `.env`、浏览器登录态和巡检状态。
+
+```powershell
+$runtimeDir = Join-Path $env:USERPROFILE '.autonpms'
+New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
+Set-Content -LiteralPath (Join-Path $runtimeDir 'project-root.txt') -Value (Get-Location).Path -Encoding utf8
+```
+
+也可以通过环境变量 `AUTONPMS_HOME` 指定项目根目录。
+
+### Codex
+
+```powershell
+codex plugin marketplace add .
+codex plugin add autonpms@autonpms
+```
+
+开启新会话后，调用 `$autonpms` 或说明需要巡检 NPMS 缺陷。若客户端版本仅支持 MCP，可使用 `codex mcp add autonpms -- node <项目绝对路径>/src/mcp-server.js` 注册服务。
+
+### Claude Code
+
+```powershell
+claude plugin marketplace add .
+claude plugin install autonpms@autonpms
+```
+
+开启新会话后，输入 `/autonpms:autonpms`，或者描述 NPMS 缺陷分析任务。已经启用 Superpowers 时可结合其分析工作方法。
+
+## 首次配置
+
+插件首次使用时会通过 Agent 工具 `get_setup_status` 检查配置。配置不完整时，Agent 会一次性收集候选仓库、目标分支、巡检参数、缺陷筛选条件和钉钉通知凭证，并调用 `configure_autonpms` 保存。用户不需要手动编辑配置文件。
+
+配置保存在项目 `.npms/settings.json`，已被 `.gitignore` 忽略。状态查询只返回凭证是否已配置，不返回密钥。
+
+## 配置候选仓库
+
+Agent 会收集候选仓库的本地路径和目标分支，在这些仓库中定位相关代码，并在确认文档中列出建议范围。`.env` 仍支持已有部署的环境变量覆盖。
+
+缺陷筛选条件也由 Agent 配置，支持 `ids`、`priorities`、`types`、`creators`、`assignees`、`statuses`、`titleKeywords` 和 `excludeTitleKeywords`。数组为空时不限制对应字段，例如 `titleKeywords: ["实验排课"]` 只处理标题包含该关键词的缺陷。
+
+```dotenv
+NPMS_REPOSITORIES='[{"path":"D:/documents/code/example-server","branch":"master"}]'
+NPMS_LIMIT=0
+NPMS_POLL_INTERVAL_MS=300000
+```
+
+`NPMS_LIMIT=0` 表示采集所有页面，否则表示最多读取的缺陷条数。
 
 ## 首次登录
 
@@ -30,7 +80,7 @@ npm run npms:login
 npm run npms:check
 ```
 
-检查会访问用户提供的 `assignedTo` 页面，读取表格行或页面链接，并打开最多 5 条详情。诊断截图保存到 `artifacts/npms/`，不会更新缺陷状态文件。
+检查会读取 `assignedTo` 页面的缺陷列表，并打开最多 5 条详情。诊断截图保存到 `artifacts/npms/`。该命令仅用于诊断。
 
 也可以使用快照命令保存结构化缺陷结果：
 
@@ -38,9 +88,33 @@ npm run npms:check
 npm run npms:snapshot
 ```
 
-结果会写入 `artifacts/npms/last-check.json`，并以缺陷编号维护 `artifacts/npms/bug-state.json`。重复巡检会更新最近发现时间，不会重复生成缺陷记录。
+快照会读取各页详情，筛选未解决缺陷，将结果写入 `artifacts/npms/last-check.json`，并以缺陷编号维护 `artifacts/npms/bug-state.json`。重复巡检会更新最近发现时间。
 
-配置钉钉机器人 Webhook 后，快照发现新缺陷时会发送 Markdown 通知：
+`npm run npms:watch` 每隔 `NPMS_POLL_INTERVAL_MS` 毫秒采集一次，适合后台更新本地缺陷快照。完整的模型分析和钉钉通知由宿主 Agent 调度 Skill 执行。
+
+配置钉钉机器人后，快照命令可以通知尚未发送过发现通知的缺陷，插件则发送分析完成后的建单确认提示。
+
+### 企业机器人单聊通知
+
+在钉钉开发者后台创建企业内部应用机器人，开通机器人主动发送单聊消息所需的接口权限，并确认机器人及接收人在应用可用范围内。在 `.env` 中填入以下配置。
+
+```dotenv
+DINGTALK_ROBOT_CODE=机器人RobotCode
+DINGTALK_USER_IDS=接收人UserId
+DINGTALK_APP_KEY=应用ClientID
+DINGTALK_APP_SECRET=应用ClientSecret
+DINGTALK_TIMEOUT_MS=10000
+```
+
+多个接收人以逗号分隔。应用凭证用于自动获取并刷新 accessToken。已有临时 accessToken 时也可配置 `DINGTALK_ACCESS_TOKEN`。填写 RobotCode 后优先使用企业机器人单聊方式。
+
+运行以下命令发送一条独立测试通知，无需登录 NPMS。
+
+```powershell
+npm run dingtalk:test
+```
+
+### Webhook 群机器人通知
 
 ```dotenv
 DINGTALK_WEBHOOK=https://oapi.dingtalk.com/robot/send?access_token=你的token
@@ -49,6 +123,20 @@ DINGTALK_TIMEOUT_MS=10000
 DINGTALK_AT_MOBILES=13800000000,13900000000
 ```
 
-`DINGTALK_SECRET` 用于机器人加签，未启用加签时留空。`DINGTALK_TIMEOUT_MS` 控制通知请求超时时间，设置为 `0` 可关闭超时。通知只发送本次首次发现的缺陷。即使通知失败，快照文件也会先写入并记录失败原因。
+`DINGTALK_SECRET` 用于机器人加签，未启用加签时留空。`DINGTALK_TIMEOUT_MS` 控制通知请求超时时间，设置为 `0` 可关闭超时。成功发送后记录通知时间，失败时保留待重试状态。旧版状态文件缺少通知成功记录，因此升级后的首次快照可能重新通知仍未解决的历史缺陷。
 
-当前版本不会更新 NPMS，不创建 AutoWonder 工单，也不执行 Git 操作。
+## MCP 工具和处理状态
+
+| 工具 | 用途 |
+| --- | --- |
+| `scan_bugs` | 分页采集并保存未解决缺陷 |
+| `list_bugs` | 查询本地缺陷及分析状态 |
+| `get_bug` | 获取缺陷详情和候选仓库 |
+| `save_analysis` | 保存问题分析、验收标准和验证命令 |
+| `notify_analysis` | 发送钉钉建单确认提示 |
+| `confirm_workitem_creation` | 记录真人建单确认并生成 AutoWonder 请求 |
+| `record_workitem_created` | 回写 AutoWonder 工单编号 |
+
+缺陷分析保存到 `artifacts/npms/analysis/<缺陷编号>.md`。状态依次为 `pending-analysis`、`pending-notification`、`awaiting-create-approval`、`create-approved` 和 `workitem-created`，拒绝建单时为 `create-rejected`。多个缺陷可以同时等待人工确认。巡检或状态更新异常退出后，如果 `state.lock` 仍然存在，在确认其中记录的进程已退出后可以移除该文件。
+
+`confirm_workitem_creation` 返回的工单请求应交给 AutoWonder MCP 执行。创建工单时先上传需求文档，再分配数字员工，最后调用 `record_workitem_created`。自动验收、Git 合入及 NPMS 回写仍待接入。

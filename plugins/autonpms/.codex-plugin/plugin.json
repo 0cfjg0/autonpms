@@ -1,0 +1,7 @@
+{
+  "name": "autonpms",
+  "version": "0.1.0",
+  "description": "NPMS 缺陷巡检、仓库定位、验收方案及钉钉确认",
+  "skills": "./skills/",
+  "mcpServers": "./codex-mcp.json"
+}

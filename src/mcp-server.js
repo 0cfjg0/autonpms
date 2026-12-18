@@ -1,0 +1,321 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+import { config, saveSettings } from './config.js';
+import { scan } from './inspection.js';
+import { readState, saveState, withStateLock } from './state-store.js';
+import { notifyMarkdown } from './dingtalk.js';
+
+const server = new McpServer({ name: 'autonpms', version: '0.1.0' });
+const bugId = z.string().regex(/^\d+$/);
+const text = z.string().trim().min(1);
+const repository = z.object({ path: text, branch: text, reason: text });
+const bugFilters = z.object({
+  ids: z.array(text),
+  priorities: z.array(text),
+  types: z.array(text),
+  creators: z.array(text),
+  assignees: z.array(text),
+  statuses: z.array(text),
+  titleKeywords: z.array(text),
+  excludeTitleKeywords: z.array(text)
+}).partial().default({});
+
+function result(value) {
+  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
+}
+
+function getBug(state, id) {
+  const bug = state.bugs[id];
+  if (!bug) {
+    throw new Error(`缺陷 ${id} 尚未采集，请先调用 scan_bugs。`);
+  }
+  return bug;
+}
+
+function getRepositories() {
+  try {
+    return z.array(z.object({ path: text, branch: text })).parse(JSON.parse(config.repositories));
+  } catch {
+    throw new Error('候选仓库配置格式错误，请调用 configure_autonpms 重新配置。');
+  }
+}
+
+function setupStatus() {
+  const repositories = getRepositories();
+  let filters = {};
+  try {
+    filters = JSON.parse(config.bugFilters || '{}');
+  } catch {
+    filters = { invalid: true };
+  }
+  const robotReady = Boolean(config.dingTalkRobotCode && config.dingTalkUserIds.length &&
+    ((config.dingTalkAppKey && config.dingTalkAppSecret) || config.dingTalkAccessToken));
+  return {
+    configured: repositories.length > 0 && robotReady,
+    repositories,
+    bugFilters: filters,
+    npms: { url: config.npmsUrl, headless: config.headless, limit: config.limit, pollIntervalMs: config.pollIntervalMs },
+    autoWonder: { workspaceId: config.autoWonderWorkspaceId || null, agentId: config.autoWonderAgentId || null },
+    dingTalk: {
+      mode: config.dingTalkMode || (robotReady ? 'robot' : config.dingTalkWebhook ? 'webhook' : 'unconfigured'),
+      robotConfigured: Boolean(config.dingTalkRobotCode),
+      recipientsConfigured: config.dingTalkUserIds.length,
+      credentialsConfigured: Boolean((config.dingTalkAppKey && config.dingTalkAppSecret) || config.dingTalkAccessToken),
+      webhookConfigured: Boolean(config.dingTalkWebhook)
+    }
+  };
+}
+
+server.registerTool('get_setup_status', {
+  description: '查看 autonpms 首次使用配置状态。凭证只返回是否已配置，不返回密钥。',
+  annotations: { readOnlyHint: true }
+}, async () => result(setupStatus()));
+
+server.registerTool('configure_autonpms', {
+  description: '首次使用时批量配置 autonpms。将候选仓库、分支、巡检参数和钉钉机器人凭证一次性保存到本地受保护配置中。',
+  inputSchema: {
+    repositories: z.array(z.object({ path: text, branch: text })).min(1),
+    bugFilters,
+    npmsUrl: z.string().url().optional(),
+    headless: z.boolean().optional(),
+    limit: z.number().int().min(0).optional(),
+    pollIntervalMs: z.number().int().min(1000).optional(),
+    autoWonderWorkspaceId: z.number().int().positive().optional(),
+    autoWonderAgentId: z.number().int().positive().optional(),
+    dingTalkRobotCode: text.optional(),
+    dingTalkUserIds: z.array(text).min(1).optional(),
+    dingTalkAppKey: text.optional(),
+    dingTalkAppSecret: text.optional(),
+    dingTalkAccessToken: text.optional(),
+    dingTalkWebhook: z.string().url().optional(),
+    dingTalkSecret: text.optional(),
+    dingTalkTimeoutMs: z.number().int().min(0).optional()
+  },
+  annotations: { destructiveHint: false, openWorldHint: false }
+}, async (input) => withStateLock(async () => {
+  const values = {
+    ...(input.npmsUrl === undefined ? {} : { NPMS_URL: input.npmsUrl }),
+    ...(input.headless === undefined ? {} : { NPMS_HEADLESS: input.headless }),
+    ...(input.limit === undefined ? {} : { NPMS_LIMIT: input.limit }),
+    ...(input.pollIntervalMs === undefined ? {} : { NPMS_POLL_INTERVAL_MS: input.pollIntervalMs }),
+    ...(input.autoWonderWorkspaceId === undefined ? {} : { AUTOWONDER_WORKSPACE_ID: input.autoWonderWorkspaceId }),
+    ...(input.autoWonderAgentId === undefined ? {} : { AUTOWONDER_AGENT_ID: input.autoWonderAgentId }),
+    NPMS_REPOSITORIES: JSON.stringify(input.repositories),
+    NPMS_BUG_FILTERS: JSON.stringify(input.bugFilters),
+    ...(input.dingTalkRobotCode === undefined ? {} : { DINGTALK_ROBOT_CODE: input.dingTalkRobotCode }),
+    ...(input.dingTalkUserIds === undefined ? {} : { DINGTALK_USER_IDS: input.dingTalkUserIds.join(',') }),
+    ...(input.dingTalkAppKey === undefined ? {} : { DINGTALK_APP_KEY: input.dingTalkAppKey }),
+    ...(input.dingTalkAppSecret === undefined ? {} : { DINGTALK_APP_SECRET: input.dingTalkAppSecret }),
+    ...(input.dingTalkAccessToken === undefined ? {} : { DINGTALK_ACCESS_TOKEN: input.dingTalkAccessToken }),
+    ...(input.dingTalkWebhook === undefined ? {} : { DINGTALK_WEBHOOK: input.dingTalkWebhook }),
+    ...(input.dingTalkSecret === undefined ? {} : { DINGTALK_SECRET: input.dingTalkSecret }),
+    ...(input.dingTalkTimeoutMs === undefined ? {} : { DINGTALK_TIMEOUT_MS: input.dingTalkTimeoutMs }),
+    DINGTALK_MODE: input.dingTalkRobotCode || input.dingTalkAppKey || input.dingTalkAccessToken ? 'robot' : input.dingTalkWebhook ? 'webhook' : ''
+  };
+  saveSettings(values);
+  return result({ configured: true, status: {
+    ...setupStatus(),
+    dingTalk: { ...setupStatus().dingTalk, credentialsSaved: Boolean(input.dingTalkAppSecret || input.dingTalkAccessToken) }
+  } });
+}));
+
+function summarize(bug) {
+  return {
+    id: bug.id,
+    title: bug.title,
+    href: bug.href,
+    currentlyAssignedOpen: bug.currentlyAssignedOpen ?? null,
+    analysisStatus: bug.analysis?.status ?? 'pending-analysis',
+    workitemId: bug.analysis?.workitemId,
+    documentPath: bug.analysis?.documentPath,
+    lastSeenAt: bug.lastSeenAt
+  };
+}
+
+server.registerTool('scan_bugs', {
+  description: '复用 NPMS 浏览器登录态，采集指派给当前用户的未解决缺陷，并保存详情和本地状态。',
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
+}, async () => {
+  const snapshot = await scan();
+  const state = await readState();
+  return result({ count: snapshot.count, newBugs: snapshot.newBugs, bugs: snapshot.bugs.map((bug) => summarize(state.bugs[bug.id])) });
+});
+
+server.registerTool('list_bugs', {
+  description: '读取本地状态中的缺陷列表与分析进度，无需访问 NPMS。',
+  inputSchema: { includeHistorical: z.boolean().default(false) },
+  annotations: { readOnlyHint: true }
+}, async ({ includeHistorical }) => {
+  const state = await readState();
+  const bugs = Object.values(state.bugs).filter((bug) => includeHistorical || bug.currentlyAssignedOpen !== false);
+  return result({ updatedAt: state.updatedAt, bugs: bugs.map(summarize) });
+});
+
+server.registerTool('get_bug', {
+  description: '读取指定缺陷的详情、已有分析和用户配置的候选仓库。',
+  inputSchema: { id: bugId },
+  annotations: { readOnlyHint: true }
+}, async ({ id }) => {
+  const state = await readState();
+  return result({ bug: getBug(state, id), repositories: getRepositories() });
+});
+
+server.registerTool('save_analysis', {
+  description: '保存宿主 Agent 生成的缺陷分析、候选仓库和验收标准为 Markdown，进入待通知状态。',
+  inputSchema: {
+    id: bugId,
+    summary: text,
+    analysis: text,
+    repositories: z.array(repository),
+    acceptanceCriteria: z.array(text).min(1),
+    testCommands: z.array(text),
+    uncertainties: z.array(text)
+  },
+  annotations: { destructiveHint: false, openWorldHint: false }
+}, async ({ id, ...analysis }) => withStateLock(async () => {
+  const state = await readState();
+  const bug = getBug(state, id);
+  if (bug.currentlyAssignedOpen !== true || !bug.detail) {
+    throw new Error('请先巡检并确认该缺陷仍为未解决状态。');
+  }
+  if (bug.analysis?.status === 'awaiting-create-approval') {
+    throw new Error('该缺陷已发送建单确认通知。');
+  }
+  const configured = getRepositories();
+  for (const repo of analysis.repositories) {
+    if (!configured.some((candidate) => candidate.path === repo.path && candidate.branch === repo.branch)) {
+      throw new Error(`仓库及分支未配置为候选项：${repo.path} (${repo.branch})`);
+    }
+  }
+  const documentPath = path.join(config.artifactDir, 'analysis', `${id}.md`);
+  await fs.mkdir(path.dirname(documentPath), { recursive: true });
+  const markdown = [
+    `# NPMS #${id} ${bug.title || ''}`,
+    `缺陷链接：${bug.href}`,
+    '## 待修复问题', analysis.summary,
+    '## 问题分析', analysis.analysis,
+    '## 建议仓库及目标分支', ...analysis.repositories.map((repo) => `- ${repo.path} (${repo.branch})：${repo.reason}`),
+    '## 验收标准', ...analysis.acceptanceCriteria.map((criterion) => `- [ ] ${criterion}`),
+    '## 建议验证命令', ...analysis.testCommands.map((command) => `- ${command}`),
+    '## 待确认事项', ...analysis.uncertainties.map((item) => `- ${item}`)
+  ].join('\n\n');
+  await fs.writeFile(documentPath, `${markdown}\n`, 'utf8');
+  bug.analysis = { ...analysis, documentPath, status: 'pending-notification', updatedAt: new Date().toISOString() };
+  await saveState(state);
+  return result({ id, documentPath, status: bug.analysis.status });
+}));
+
+function workitemContent(bug, analysis) {
+  return [
+    `# 修复 NPMS 缺陷 #${bug.id}`,
+    `缺陷链接：${bug.href}`,
+    `## 待修复问题\n${analysis.summary}`,
+    `## 问题分析\n${analysis.analysis}`,
+    `## 建议仓库及目标分支\n${analysis.repositories.map((repo) => `- ${repo.path} (${repo.branch})：${repo.reason}`).join('\n')}`,
+    `## 验收标准\n${analysis.acceptanceCriteria.map((criterion) => `- [ ] ${criterion}`).join('\n')}`,
+    `## 建议验证命令\n${analysis.testCommands.map((command) => `- ${command}`).join('\n')}`,
+    `## 待确认事项\n${analysis.uncertainties.map((item) => `- ${item}`).join('\n')}`
+  ].join('\n\n');
+}
+
+server.registerTool('confirm_workitem_creation', {
+  description: '记录真人对指定缺陷的建单决定。approved=true 后返回可直接提交给 AutoWonder 的工单标题、正文和文档信息。',
+  inputSchema: { id: bugId, approved: z.boolean(), comment: z.string().max(2000).optional() },
+  annotations: { destructiveHint: false, openWorldHint: false }
+}, async ({ id, approved, comment }) => withStateLock(async () => {
+  const state = await readState();
+  const bug = getBug(state, id);
+  const analysis = bug.analysis;
+  if (!analysis || !['awaiting-create-approval', 'pending-notification'].includes(analysis.status)) {
+    throw new Error('该缺陷尚未完成分析，或当前不在等待建单确认状态。');
+  }
+  analysis.approval = { approved, comment: comment || '', at: new Date().toISOString() };
+  analysis.status = approved ? 'create-approved' : 'create-rejected';
+  await saveState(state);
+  if (!approved) {
+    return result({ id, approved: false, status: analysis.status });
+  }
+  const contentMd = workitemContent(bug, analysis);
+  return result({
+    id,
+    approved: true,
+    status: analysis.status,
+    workitem: {
+      workspaceId: config.autoWonderWorkspaceId || null,
+      workType: 'BUG',
+      title: `修复 NPMS 缺陷 #${id}：${bug.title || analysis.summary}`,
+      priority: 2,
+      contentMd,
+      document: { filename: `npms-${id}-analysis.md`, contentMd, sourcePath: analysis.documentPath },
+      suggestedAgentId: config.autoWonderAgentId || null
+    }
+  });
+}));
+
+server.registerTool('record_workitem_created', {
+  description: 'AutoWonder 创建成功并上传文档后，回写工单编号和执行状态。',
+  inputSchema: { id: bugId, workitemId: z.number().int().positive(), workspaceId: z.number().int().positive(), workitemUrl: z.string().url().optional(), assignedAgentId: z.number().int().positive().optional() },
+  annotations: { destructiveHint: false, openWorldHint: true }
+}, async ({ id, workitemId, workspaceId, workitemUrl, assignedAgentId }) => withStateLock(async () => {
+  const state = await readState();
+  const bug = getBug(state, id);
+  const analysis = bug.analysis;
+  if (!analysis || analysis.status !== 'create-approved') {
+    throw new Error('该缺陷尚未获得人工建单确认。');
+  }
+  analysis.workitemId = workitemId;
+  analysis.workspaceId = workspaceId;
+  analysis.workitemUrl = workitemUrl || null;
+  analysis.assignedAgentId = assignedAgentId || null;
+  analysis.createdAt = new Date().toISOString();
+  analysis.status = 'workitem-created';
+  await saveState(state);
+  return result({ id, workitemId, workspaceId, status: analysis.status });
+}));
+
+server.registerTool('notify_analysis', {
+  description: '通过已配置的钉钉机器人发送指定缺陷的分析摘要和建单确认提示。发送成功后记录待人工确认状态，失败可重试。',
+  inputSchema: { id: bugId },
+  annotations: { destructiveHint: false, openWorldHint: true }
+}, async ({ id }) => withStateLock(async () => {
+  const state = await readState();
+  const bug = getBug(state, id);
+  if (bug.currentlyAssignedOpen !== true || !bug.analysis) {
+    throw new Error('缺陷当前未处于未解决状态，或尚未保存分析。');
+  }
+  const analysis = bug.analysis;
+  if (analysis.status === 'awaiting-create-approval') {
+    return result({ id, sent: false, reason: 'already-notified', status: analysis.status });
+  }
+  const message = {
+    title: `NPMS #${id} 待确认建单`,
+    text: [
+      `### NPMS #${id} 待确认建单`,
+      `[${bug.title || id}](${bug.href})`,
+      analysis.summary,
+      '#### 建议仓库及目标分支', ...analysis.repositories.map((repo) => `- ${repo.path} (${repo.branch})`),
+      '#### 验收标准', ...analysis.acceptanceCriteria.map((criterion) => `- ${criterion}`),
+      `本地分析文档：${analysis.documentPath}`,
+      '请人工确认是否建单。'
+    ].join('\n\n')
+  };
+  try {
+    const notification = await notifyMarkdown(message);
+    if (notification.sent) {
+      analysis.status = 'awaiting-create-approval';
+      analysis.notifiedAt = new Date().toISOString();
+    }
+    analysis.notification = { sent: notification.sent, reason: notification.reason };
+    await saveState(state);
+    return result({ id, ...analysis.notification, status: analysis.status });
+  } catch (error) {
+    analysis.notification = { sent: false, reason: 'send-failed', error: error.message };
+    await saveState(state);
+    throw error;
+  }
+}));
+
+await server.connect(new StdioServerTransport());
