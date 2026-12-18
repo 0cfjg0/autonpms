@@ -153,4 +153,4 @@ DINGTALK_AT_MOBILES=13800000000,13900000000
 
 `confirm_workitem_creation` 只有在钉钉通知返回 `sent=true` 且状态为 `awaiting-create-approval` 时才允许通过。通知发送失败时禁止创建工单，必须保留待重试状态。返回的工单请求应交给 AutoWonder MCP 执行。创建工单时先上传需求文档，再分配数字员工，最后调用 `record_workitem_created`。自动验收、Git 合入及 NPMS 回写仍待接入。
 
-每条缺陷都必须使用开发分支 `bugfix/{用户姓名拼音首字母}-{bug号}`，姓名首字母统一使用小写，例如 `bugfix/ljy-350150`。该分支名会自动写入需求文档和 AutoWonder 工单正文。AutoWonder 工单上传文档后必须分配配置的数字员工，分配成功才算启动交付。
+每条缺陷都必须使用开发分支 `bugfix/{用户姓名拼音首字母}-{bug号}`，姓名首字母统一使用小写。该分支名会自动写入需求文档和 AutoWonder 工单正文。AutoWonder 工单上传文档后必须分配配置的数字员工，分配成功才算启动交付。
