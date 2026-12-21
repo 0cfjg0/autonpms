@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { imagePath, readImage, sourceMarkdown } from './bug-source.js';
 import { issueSchema, reportIssue } from './workitem-health.js';
 import { bugFilters, readFilters, saveFilters } from './bug-filters.js';
 import { validate, validatePending, validationCommands } from './validation.js';
@@ -238,7 +239,13 @@ server.registerTool('get_bug', {
   const state = await readState();
   refreshConfig();
   const bug = getBug(state, id);
-  return result({ bug, workspaceId: config.autoWonderWorkspaceId, validationRepositories: matchingRepositories(bug), validationCommands: await validationCommands() });
+  const response = result({ bug, workspaceId: config.autoWonderWorkspaceId, validationRepositories: matchingRepositories(bug), validationCommands: await validationCommands() });
+  for (const image of bug.detail?.source?.images || []) {
+    const bytes = await readImage(image);
+    response.content.push({ type: 'text', text: image.filename },
+      { type: 'image', mimeType: image.mimeType, data: bytes.toString('base64') });
+  }
+  return response;
 });
 
 server.registerTool('save_analysis', {
@@ -246,6 +253,8 @@ server.registerTool('save_analysis', {
   inputSchema: {
     id: bugId,
     summary: text.describe('业务场景和实际出现的错误，避免实现细节'),
+    sourceRevision: text.optional().describe('原样传入 get_bug 返回的 detail.source.revision'),
+    feedbackSummary: text.optional().describe('最近一次测试打回提出的实际问题，结合后续备注和截图说明'),
     reproductionSteps: z.array(text).default([]).describe('仅列出已知操作，未提供时留空'),
     workspace,
     repoIds: z.array(z.number().int().positive()).min(1),
@@ -262,6 +271,13 @@ server.registerTool('save_analysis', {
   const developmentBranch = getDevelopmentBranch(id);
   if (bug.currentlyAssignedOpen !== true || !bug.detail) {
     throw new Error('请先巡检并确认该缺陷仍为未解决状态。');
+  }
+  const source = bug.detail.source;
+  if (!source || source.revision !== analysis.sourceRevision || source.missing) {
+    throw new Error('缺陷原始资料缺失、已更新或图片不完整，请重新巡检并读取 get_bug。');
+  }
+  if (source.latestFeedback && !analysis.feedbackSummary) {
+    throw new Error('存在测试打回记录，请结合最新反馈和图片说明本次问题。');
   }
   if (bug.analysis?.workitemId || bug.analysis?.claimedAt ||
       (!replaceTargets && ['awaiting-create-approval', 'create-approved'].includes(bug.analysis?.status))) {
@@ -282,6 +298,7 @@ function defectDescription(analysis, heading) {
   const steps = analysis.reproductionSteps || [];
   return [
     heading + ' 问题现象', analysis.summary,
+    ...(analysis.feedbackSummary ? [heading + ' 本次打回问题', analysis.feedbackSummary] : []),
     heading + ' 复现步骤', ...(steps.length ? steps.map((step, i) => `${i + 1}. ${step}`) : ['原缺陷未提供，待确认']),
     heading + ' 预期结果', ...analysis.acceptanceCriteria.map(item => '- ' + item),
     ...(analysis.uncertainties.length ? [heading + ' 待确认事项', ...analysis.uncertainties.map(item => '- ' + item)] : []),
@@ -295,7 +312,8 @@ function workitemContent(bug, analysis) {
     `# NPMS #${bug.id} ${bug.title || ''}`,
     `缺陷链接：${bug.href}`,
     `Development branch: ${analysis.developmentBranch || getDevelopmentBranch(bug.id)}`,
-    ...defectDescription(analysis, '##')
+    ...defectDescription(analysis, '##'),
+    ...sourceMarkdown(bug.detail.source)
   ].join('\n\n');
 }
 
@@ -323,7 +341,7 @@ server.registerTool('claim_dingtalk_workitem', {
   if (activeRun?.runId !== runId || activeRun.finishing || !canDispatch(bug)) {
     throw new Error('巡检或审批已失效，或工单已领取');
   }
-  const request = approvedRequest(bug, workspace);
+  const request = await approvedRequest(bug, workspace);
   bug.analysis.claimedAt = new Date().toISOString();
   await saveState(state);
   return request;
@@ -335,7 +353,7 @@ server.registerTool('get_approved_workitem', {
   annotations: { readOnlyHint: true }
 }, async ({ id, workspace }) => approvedRequest(getBug(await readState(), id), workspace));
 
-function approvedRequest(bug, snapshot) {
+async function approvedRequest(bug, snapshot) {
   refreshConfig();
   verifyTargets(bug, snapshot);
   const { id, analysis } = bug;
@@ -348,6 +366,18 @@ function approvedRequest(bug, snapshot) {
     throw new Error('缺少 NPMS 缺陷标题，请重新采集后建单。');
   }
   const contentMd = workitemContent(bug, analysis);
+  const source = bug.detail?.source;
+  if (!source || source.missing || source.revision !== analysis.sourceRevision) {
+    throw new Error('缺陷原始资料已变化或不完整，请重新整理并确认。');
+  }
+  const attachments = [];
+  for (const image of source.images) {
+    await readImage(image);
+    attachments.push({ ...image, sourcePath: imagePath(image.filename) });
+  }
+  const documentPath = path.join(config.artifactDir, 'analysis', id + '.md');
+  await fs.mkdir(path.dirname(documentPath), { recursive: true });
+  await fs.writeFile(documentPath, contentMd + '\n', 'utf8');
   return result({
     id,
     approved: true,
@@ -359,7 +389,8 @@ function approvedRequest(bug, snapshot) {
       developmentBranch: analysis.developmentBranch || getDevelopmentBranch(id),
       priority: 2,
       contentMd,
-      document: { filename: `npms-${id}-analysis.md`, contentMd, sourcePath: analysis.documentPath },
+      document: { filename: id + '.md', contentMd, sourcePath: documentPath },
+      attachments,
       suggestedAgentId: config.autoWonderAgentId || null,
       deliveryReady: Boolean(config.autoWonderWorkspaceId && config.autoWonderAgentId)
     }

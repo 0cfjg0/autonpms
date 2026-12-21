@@ -1,0 +1,97 @@
+import test from 'node:test';
+import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { once } from 'node:events';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+test('钉钉单聊决策、全部通过、回执去重和插件领取', async t => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'npms-replies-'));
+  const repo = { path: 'demo', branch: 'main' };
+  Object.assign(process.env, {
+    AUTONPMS_HOME: home, NPMS_ARTIFACT_DIR: home, AUTONPMS_PORT: '27336',
+    DINGTALK_APP_KEY: '', DINGTALK_APP_SECRET: '', DINGTALK_REPLIES: 'true',
+    DINGTALK_USER_IDS: 'user', DINGTALK_ROBOT_CODE: 'bot', AUTOWONDER_WORKSPACE_ID: '1',
+    AUTOWONDER_AGENT_ID: '2', NPMS_REPOSITORIES: JSON.stringify([{ ...repo, projects: ['教务'], titleKeywords: ['排课'] }])
+  });
+  const { saveState, readState } = await import('../src/state-store.js');
+  const { handleReply } = await import('../src/dingtalk-stream.js');
+  const { startServer } = await import('../src/daemon.js');
+  const { manage } = await import('../src/daemon-client.js');
+  const server = startServer();
+  await once(server, 'listening');
+  const client = new Client({ name: 'test', version: '1' });
+  t.after(async () => {
+    await client.close();
+    await manage('shutdown');
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  const now = Date.now();
+  const bugs = {};
+  for (const id of ['1', '2', '3', '4', '5', '6', '7']) {
+    bugs[id] = { id, title: '排课', detail: { project: id === '6' ? '其他' : '教务',
+      source: { revision: 'r1', description: '排课原始描述', comments: '更新备注', images: [] } },
+      currentlyAssignedOpen: true, analysis: {
+        status: 'awaiting-create-approval', notification: { sent: true },
+        notifiedAt: new Date(now + (id === '4' ? 1000 : -1000)).toISOString(),
+        replyScope: { userIds: [id === '7' ? 'other' : 'user'], robotCode: 'bot', workspaceId: 1, agentId: 2 },
+        targetWorkspaceId: id === '5' ? 99 : 1, sourceRevision: 'r1',
+        targets: id === '6' ? [] : [{ id: 9, name: 'remote', branch: 'develop' }],
+        developmentBranch: 'bugfix/ab-' + id, acceptanceCriteria: ['正常'], uncertainties: [], summary: '排课'
+      } };
+  }
+  const { imagePath } = await import('../src/bug-source.js');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const filename = 'npms-2-' + createHash('sha256').update(png).digest('hex') + '.png';
+  await fs.mkdir(path.dirname(imagePath(filename)), { recursive: true });
+  await fs.writeFile(imagePath(filename), png);
+  bugs[2].detail.source.images.push({ filename, mimeType: 'image/png', size: png.length });
+  bugs[2].detail.source.comments += ' ![截图1](' + filename + ')';
+  await saveState({ bugs });
+  const replies = [];
+  let ack = 0;
+  const send = (content, msgId, other = {}) => handleReply({ data: JSON.stringify({
+    conversationType: '1', msgtype: 'text', robotCode: 'bot', senderStaffId: 'user',
+    senderCorpId: 'corp', chatbotCorpId: 'corp', createAt: now, msgId, text: { content }, ...other
+  }) }, () => { ack++; }, () => {}, async message => { replies.push(message); });
+  await send('全部通过', 'a', { senderStaffId: 'stranger' });
+  await send('全部通过', 'b', { conversationType: '2' });
+  await send('不要全部通过', 'c');
+  await send('拒绝建单 #1', 'd');
+  await send('全部通过', 'e');
+  await send('全部通过', 'e');
+  assert.equal(ack, 6);
+  assert.equal(replies.length, 2);
+  assert.match(replies[1].text, /#2、#3/);
+  const result = (await readState()).bugs;
+  assert.equal(result[1].analysis.status, 'create-rejected');
+  for (const id of ['4', '5', '6', '7']) {
+    assert.equal(result[id].analysis.status, 'awaiting-create-approval');
+  }
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ['src/mcp-server.js'], env: process.env }));
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  const detail = await call('get_bug', { id: '2' });
+  assert.equal(detail.content.find(item => item.type === 'image').data, png.toString('base64'));
+  const run = JSON.parse((await call('begin_inspection')).content[0].text);
+  assert.deepEqual(run.approvedIds, ['2', '3']);
+  const claim = (workspaceId = 1, defaultBranch = 'develop', id = 9) => call('claim_dingtalk_workitem', {
+    id: '2', runId: run.runId, workspace: { workspaceId, items: [{ id, name: 'remote', defaultBranch }] }
+  });
+  assert.ok((await claim(99)).isError);
+  assert.ok((await claim(1, 'wrong')).isError);
+  assert.ok((await claim(1, 'develop', 10)).isError);
+  const { workitem } = JSON.parse((await claim()).content[0].text);
+  assert.equal(workitem.workspaceId, 1);
+  assert.equal(workitem.title, '2-排课');
+  assert.match(workitem.contentMd, /remote .*develop/);
+  assert.equal(workitem.document.contentMd, workitem.contentMd);
+  assert.ok(workitem.contentMd.includes(filename));
+  assert.deepEqual(await fs.readFile(workitem.attachments[0].sourcePath), png);
+  assert.match(workitem.contentMd, /排课原始描述[\s\S]*更新备注/);
+  assert.doesNotMatch(workitem.contentMd, /demo|main/);
+  assert.ok((await claim()).isError);
+  await call('finish_inspection', { runId: run.runId, ok: true });
+});

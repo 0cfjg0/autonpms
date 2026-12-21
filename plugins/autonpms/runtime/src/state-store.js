@@ -34,6 +34,13 @@ export async function saveBugSnapshot(bugs, { complete = false } = {}) {
       continue;
     }
     const previous = state.bugs[bugKey] ?? {};
+    const analysis = previous.analysis;
+    if (analysis && !analysis.workitemId && !analysis.claimedAt &&
+        bug.detail?.source && analysis.sourceRevision !== bug.detail.source.revision &&
+        analysis.status !== 'create-rejected') {
+      previous.previousAnalysis = analysis;
+      delete previous.analysis;
+    }
     if (!previous.firstSeenAt) {
       newBugs.push(bug);
     }

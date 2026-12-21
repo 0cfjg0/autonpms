@@ -66,7 +66,7 @@ function show(bug) {
   selected = new URLSearchParams({ id: bug.id, version: state.version });
   $('#title').textContent = '#' + bug.id + ' ' + bug.title;
   $('#detail').textContent = [bug.issue?.reason, bug.issue?.notificationError,
-    bug.issue?.notifiedAt && '已发送钉钉异常提醒', bug.summary,
+    bug.issue?.notifiedAt && '已发送钉钉异常提醒', bug.feedback && '本次打回问题：' + bug.feedback, bug.summary,
     ...(bug.reproductionSteps || []).map((step, i) => (i + 1) + '. ' + step),
     bug.branch, bug.validation, bug.report, ...(bug.repositories || []).map(r => (r.name || r.path) + ' · ' + r.branch),
     ...(bug.criteria || []), ...(bug.uncertainties || [])].filter(Boolean).join('\n\n') || '暂无分析记录';

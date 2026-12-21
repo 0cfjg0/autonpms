@@ -6,7 +6,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const output = path.join(root, 'plugins/autonpms/runtime');
 const check = process.argv.includes('--check');
 const sources = [
-  'approval.js', 'bug-filters.js', 'cli.js', 'config.js', 'daemon-cli.js', 'daemon-client.js',
+  'approval.js', 'bug-filters.js', 'bug-source.js', 'cli.js', 'config.js', 'daemon-cli.js', 'daemon-client.js',
   'daemon.js', 'dingtalk.js', 'dingtalk-stream.js', 'inspection.js', 'mcp-server.js', 'npms-browser.js', 'npms-session.js',
   'panel.css', 'panel.html', 'panel.js', 'state-store.js', 'validation.js', 'workitem-health.js', 'workspace-repos.js'
 ];

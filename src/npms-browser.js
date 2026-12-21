@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { config } from './config.js';
+import { collectSource } from './bug-source.js';
 
 async function installChromium() {
   const resolve = createRequire(import.meta.url).resolve;
@@ -154,7 +155,8 @@ export class NpmsBrowser {
         throw new Error('读取缺陷详情时 NPMS 登录态失效。');
       }
       const status = text.match(/(?:Bug\s*状态|缺陷状态)[\t ]+([^\r\n]+)/i)?.[1]?.trim() ?? '';
-      return { href, title, text, status };
+      const source = await collectSource(detailPage, new URL(href).searchParams.get('bugID'));
+      return { href, title, text, status, source };
     } finally {
       await detailPage.close();
     }

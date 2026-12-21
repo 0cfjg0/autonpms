@@ -174,7 +174,7 @@ export function startServer() {
         const stage = a?.status || (bug.currentlyAssignedOpen ? 'pending-analysis' : 'history');
         counts[stage] = (counts[stage] || 0) + 1;
         return { id: bug.id, title: bug.title, stage, branch: a?.developmentBranch, workitem: a?.workitemId,
-          summary: a?.summary, issue: a?.issue, reproductionSteps: a?.reproductionSteps, repositories: a?.targets ?? a?.repositories, criteria: a?.acceptanceCriteria, uncertainties: a?.uncertainties,
+          summary: a?.summary, feedback: a?.feedbackSummary, issue: a?.issue, reproductionSteps: a?.reproductionSteps, repositories: a?.targets ?? a?.repositories, criteria: a?.acceptanceCriteria, uncertainties: a?.uncertainties,
           validation: a?.validation?.summary, report: a?.validation?.documentPath };
       });
       let filters;
