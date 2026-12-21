@@ -19,6 +19,16 @@ export async function readState() {
   }
 }
 
+export function requeueDeletedWorkitem(bug) {
+  if (bug.analysis?.status !== 'workitem-deleted' || !bug.currentlyAssignedOpen) {
+    return false;
+  }
+  bug.deletedWorkitems ??= [];
+  bug.deletedWorkitems.push(bug.analysis);
+  delete bug.analysis;
+  return true;
+}
+
 export async function saveBugSnapshot(bugs, { complete = false } = {}) {
   const state = await readState();
   const newBugs = [];
@@ -52,6 +62,8 @@ export async function saveBugSnapshot(bugs, { complete = false } = {}) {
       firstSeenAt: previous.firstSeenAt ?? now,
       lastSeenAt: now
     };
+    // 只有本次快照实际命中的未解决缺陷才恢复待分析。
+    requeueDeletedWorkitem(state.bugs[bugKey]);
   }
   await saveState(state);
   Object.defineProperty(state, 'newBugs', {

@@ -9,7 +9,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 test('工单删除、原轮次恢复、故障提醒及去重', async t => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'npms-health-'));
   Object.assign(process.env, { AUTONPMS_HOME: home, NPMS_ARTIFACT_DIR: home });
-  const { saveState, readState } = await import('../src/state-store.js');
+  const { saveState, readState, saveBugSnapshot } = await import('../src/state-store.js');
   const { reportIssue } = await import('../src/workitem-health.js');
   const { validatePending } = await import('../src/validation.js');
   const client = new Client({ name: 'health-test', version: '1' });
@@ -67,4 +67,30 @@ test('工单删除、原轮次恢复、故障提醒及去重', async t => {
   assert.equal(deleted.workitemId, 12);
   await assert.rejects(record('DONE'), /已删除/);
   assert.deepEqual(await validatePending(), []);
+
+  await saveBugSnapshot([], { complete: true });
+  assert.equal((await readState()).bugs[42].analysis.status, 'workitem-deleted');
+  const open = { id: '42', status: '激活', detail: { status: '激活' } };
+  await saveBugSnapshot([open]);
+  await saveBugSnapshot([open]);
+  const restored = (await readState()).bugs[42];
+  assert.equal(restored.analysis, undefined);
+  assert.deepEqual(restored.deletedWorkitems.map(item => item.workitemId), [12]);
+  const listed = await call('list_bugs');
+  assert.equal(listed.bugs[0].analysisStatus, 'pending-analysis');
+  assert.equal(listed.bugs[0].workitemId, undefined);
+
+  restored.analysis = { workspaceId: 9, workitemId: 13, status: 'workitem-in-progress',
+    approval: { approved: true }, claimedAt: 'previous' };
+  await saveState({ bugs: { 42: restored } });
+  const requeued = await reportIssue({ ...issue, workitemId: 13, kind: 'DELETED' }, notify, new Set(['42']));
+  assert.equal(requeued.status, 'pending-analysis');
+  const again = (await readState()).bugs[42];
+  assert.equal(again.analysis, undefined);
+  assert.deepEqual(again.deletedWorkitems.map(item => item.workitemId), [12, 13]);
+  assert.equal(again.deletedWorkitems[1].approval.approved, true);
+  again.analysis = { workitemId: 14, status: 'workitem-canceled' };
+  await saveState({ bugs: { 42: again } });
+  await saveBugSnapshot([open]);
+  assert.equal((await readState()).bugs[42].analysis.status, 'workitem-canceled');
 });

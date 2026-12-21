@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { notifyMarkdown } from './dingtalk.js';
-import { readState, saveState, withStateLock } from './state-store.js';
+import { readState, requeueDeletedWorkitem, saveState, withStateLock } from './state-store.js';
 
 const positiveId = z.number().int().positive();
 export const issueSchema = {
@@ -24,7 +24,7 @@ export const issueSchema = {
 const formalModes = new Set([null, 'COMMENT_REWORK', 'RECOVERY', 'RETURNING_WORKER']);
 const interactions = new Set(['COMMENT_INTERACTION', 'SIDE_INTERACTION', 'CANONICAL_INTERACTION']);
 
-export function reportIssue(input, notify = notifyMarkdown) {
+export function reportIssue(input, notify = notifyMarkdown, scannedIds) {
   return withStateLock(async () => {
     const { id, workspaceId, workitemId, kind, reason, recovery } = input;
     const state = await readState();
@@ -42,7 +42,11 @@ export function reportIssue(input, notify = notifyMarkdown) {
       a.status = 'workitem-deleted';
       a.delivery = { statusCategory: 'DELETED', updatedAt: now, summary: reason };
       a.issue = { reason, deletedAt: now };
+      const requeued = scannedIds?.has(id) && requeueDeletedWorkitem(bug);
       await saveState(state);
+      if (requeued) {
+        return { id, status: 'pending-analysis', deletedWorkitemId: workitemId };
+      }
       return result();
     }
     if (!['workitem-created', 'workitem-in-progress', 'workitem-recovering', 'workitem-abnormal'].includes(a.status)) {

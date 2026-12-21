@@ -216,7 +216,14 @@ server.registerTool('scan_bugs', {
   description: '复用 NPMS 浏览器登录态，采集指派给当前用户的未解决缺陷，并保存详情和本地状态。',
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
 }, async () => {
+  const run = activeRun;
+  if (run) {
+    run.scannedIds = null;
+  }
   const { result: snapshot } = await manage('scan');
+  if (run) {
+    run.scannedIds = new Set(snapshot.bugs.map(bug => bug.id));
+  }
   const state = await readState();
   return result({ count: snapshot.count, newBugs: snapshot.newBugs, bugs: snapshot.bugs.map((bug) => summarize(state.bugs[bug.id])) });
 });
@@ -425,7 +432,7 @@ server.registerTool('report_workitem_issue', {
   description: '确认工单删除或报告交付异常。仅当返回 action 时由当前会话调用 AutoWonder control_delivery 一次；复查仍异常时报告 RETRY_FAILED。无法恢复会发送钉钉提醒。',
   inputSchema: issueSchema,
   annotations: { readOnlyHint: false, openWorldHint: true }
-}, async input => result(await reportIssue(input)));
+}, async input => result(await reportIssue(input, notifyMarkdown, activeRun?.scannedIds)));
 
 server.registerTool('record_workitem_status', {
   description: '保存宿主 Agent 从 AutoWonder 查询到的工单交付状态和进度摘要。',

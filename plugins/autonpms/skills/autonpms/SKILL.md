@@ -46,7 +46,7 @@ Claude Code 会话调度：
 
 ## 工单巡检
 
-1. 从 list_bugs(includeHistorical=true) 取 workspaceId 和 workitemId。除 workitem-deleted 外逐条调用 AutoWonder get_workitem(id=workitemId, workspaceId)，包括已进入验收的工单。只有平台明确确认删除，或在确认工作空间及访问权限有效后按编号连续两次明确返回工单不存在，才调用 report_workitem_issue(id=缺陷编号, workspaceId, workitemId, kind=DELETED, reason=删除依据)。禁止根据列表缺失、通用 404、无权限、网络超时、执行记录缺失或取消推断删除。删除后停止该条处理，不重建。
+1. 从 list_bugs(includeHistorical=true) 取 workspaceId 和 workitemId。除 workitem-deleted 外逐条调用 AutoWonder get_workitem(id=workitemId, workspaceId)，包括已进入验收的工单。只有平台明确确认删除，或在确认工作空间及访问权限有效后按编号连续两次明确返回工单不存在，才调用 report_workitem_issue(id=缺陷编号, workspaceId, workitemId, kind=DELETED, reason=删除依据)。禁止根据列表缺失、通用 404、无权限、网络超时、执行记录缺失或取消推断删除。删除后停止旧工单处理。如果返回 pending-analysis，本轮立即按第 2 至 5 步重新读取缺陷、分析并按授权通知，必须重新审批。返回 workitem-deleted 时等待下一次扫描命中，禁止沿用旧审批或直接重建。
 2. DONE、CANCELED、PENDING_DECISION 按平台分类调用 record_workitem_status，禁止恢复人工暂停、待决策、已关闭或已取消的任务。其余工单调用 get_workitem_delivery_progress，检查 health、healthReason 和最新正式执行，忽略评论和旁路交互。查询失败先复查，不得仅根据耗时或一次接口失败判定工单异常。
 3. 若平台明确报告交付卡住、失败或超时，调用 get_delivery_recovery(workitemId, workspaceId)。忽略历史失败，优先核对最新正式执行和人工控制意图。确认异常仍在且非人为暂停或关闭后，调用 report_workitem_issue，传 id、workspaceId、workitemId、kind=ABNORMAL、statusCategory、脱敏 reason 以及原始 recovery 的 closed 和按原顺序排列的 executions（dispatchId、status、resumeMode、retryable）。无法取得恢复信息时先重查，仍无法取得且工单本身已确认异常时省略 recovery。工具会对无法恢复的异常发送钉钉提醒，不另行发送。
 4. 仅在工具返回 action 对象时，立即将其原样传给 AutoWonder control_delivery 一次。只允许 retry，禁止取消、强制结束、重开或启动新轮次。随后重查工单和恢复记录。正在恢复时保留 workitem-recovering，下轮复查。明确失败、没有恢复权限或重试后仍异常时，以 kind=RETRY_FAILED 及最新原因再次调用 report_workitem_issue。结果未知先复查，禁止重复下发。后续每轮仍需检查 workitem-recovering 和 workitem-abnormal，提醒发送失败时再次报告异常。
