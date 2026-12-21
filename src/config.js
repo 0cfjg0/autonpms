@@ -48,6 +48,9 @@ export function refreshConfig() {
   const settings = readSettings();
   const value = (name, fallback) => process.env[name] ?? settings[name] ?? dotEnv[name] ?? fallback;
   Object.assign(config, {
+  settingsDir,
+  daemonPort: Number(value('AUTONPMS_PORT', '17321')),
+  loginReminder: String(value('NPMS_LOGIN_REMINDER', 'false')).toLowerCase() === 'true',
   npmsUrl: value('NPMS_URL', 'https://npms.newcapec.cn/index.php?m=my&f=bug&type=assignedTo'),
   profileDir: path.resolve(projectDir, value('NPMS_PROFILE_DIR', '.npms/browser-profile')),
   artifactDir: path.resolve(projectDir, value('NPMS_ARTIFACT_DIR', 'artifacts/npms')),
@@ -60,10 +63,8 @@ export function refreshConfig() {
   autoWonderWorkspaceId: Number(value('AUTOWONDER_WORKSPACE_ID', '0')),
   autoWonderAgentId: Number(value('AUTOWONDER_AGENT_ID', '0')),
   userInitials: value('AUTONPMS_USER_INITIALS', ''),
-  claudeExecutable: value('CLAUDE_EXECUTABLE', 'claude'),
-  claudeTimeoutMs: Number(value('CLAUDE_TIMEOUT_MS', '600000')),
-  autopilotPrompt: value('AUTOPILOT_PROMPT', ''),
   dingTalkMode: value('DINGTALK_MODE', ''),
+  dingTalkReplies: String(value('DINGTALK_REPLIES', 'false')).toLowerCase() === 'true',
   dingTalkRobotCode: value('DINGTALK_ROBOT_CODE', ''),
   dingTalkUserIds: value('DINGTALK_USER_IDS', '').split(',').map((id) => id.trim()).filter(Boolean),
   dingTalkAppKey: value('DINGTALK_APP_KEY', ''),

@@ -1,0 +1,59 @@
+.login-row { margin-bottom:14px }
+#rules { margin-top:18px; border-top:1px solid #dde5e9; padding-top:14px }
+#rules summary { cursor:pointer; font-weight:600 }
+#rulesForm { display:grid; gap:14px; grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:12px }
+#rulesForm input,#rulesForm select { width:100%; margin-top:5px; display:block; min-width:0 }
+#rulesForm .row { grid-column:1/-1 }
+@media(max-width:760px) { #rulesForm { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+* { box-sizing:border-box }
+body { margin:0; color:#1e3039; font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums }
+header { background:#132f36; color:white }
+header div,main { width:min(1120px,94%); margin:auto }
+header div { min-height:60px }
+strong { font-size:19px }
+small { margin-left:auto; color:#abe9d2; font-size:13px }
+main { padding:24px 0 }
+.row,.actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px }
+.actions { margin-left:auto; gap:8px }
+h1 { font-size:22px; margin:0 }
+button,input,select { border:1px solid #ccd7dc; border-radius:5px; padding:6px 12px; font:inherit; background:white; color:inherit }
+button,select { cursor:pointer }
+button:hover { background:#edf6f4 }
+button:disabled { opacity:.5; cursor:default }
+.primary { background:#007960; border-color:#007960; color:white }
+.primary:hover { background:#005845 }
+#error { background:#fff2ed; color:#a2391e }
+#error:not(:empty) { padding:10px; margin-bottom:12px }
+dl,#counts { display:grid; grid-template-columns:repeat(5,1fr); margin:20px 0 }
+dl { background:#f4f7f8; padding:18px; gap:14px }
+dt,th,form { color:#526875 }
+dd { margin:4px 0 0; font-weight:600 }
+input { width:105px }
+#counts { border-block:1px solid #dde5e9 }
+#counts button,.tabs button,td button { border:none; border-radius:0 }
+#counts button { padding:14px 4px }
+b { display:block; font-size:24px; color:#087961 }
+#counts button:first-child b { color:#3865a9 }
+#counts button:nth-child(2) b { color:#ac5d0a }
+.tabs { margin-bottom:12px }
+.tabs button { border-bottom:2px solid transparent }
+[aria-pressed=true] { border-color:#007960!important; color:#007960; font-weight:bold }
+select { margin-left:auto }
+section { overflow:auto }
+table { width:100%; border-collapse:collapse; text-align:left }
+th,td { padding:11px; border-bottom:1px solid #e3e9ec; white-space:nowrap }
+th { background:#f4f7f8; font-weight:500 }
+td:nth-child(2) { white-space:normal; overflow-wrap:anywhere; min-width:130px }
+td button { text-align:left; padding:0; color:#136697 }
+dialog { width:min(520px,94%); border:none; border-radius:8px; padding:24px; overflow-wrap:anywhere }
+dialog::backdrop { background:#122d3866 }
+dialog p { white-space:pre-wrap }
+@media(max-width:760px) {
+  dl { grid-template-columns:1fr 1fr }
+  .row,.actions { gap:6px }
+  .actions { margin-left:0 }
+  button,select { padding:6px 8px }
+  #counts button { font-size:12px }
+  th,td { padding:6px }
+  header span { display:none }
+}

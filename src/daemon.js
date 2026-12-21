@@ -1,0 +1,221 @@
+import { NpmsSession } from './npms-session.js';
+import { replyListener } from './dingtalk-stream.js';
+import http from 'node:http';
+import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { config, refreshConfig, saveSettings } from './config.js';
+import { address, entry, snapshot, stateFile } from './daemon-client.js';
+import { readState } from './state-store.js';
+import { decide } from './approval.js';
+import { readFilters, saveFilters } from './bug-filters.js';
+
+const assets = new Map([['/', 'text/html'], ['/panel.css', 'text/css'], ['/panel.js', 'text/javascript']]);
+
+export function startServer() {
+  const state = { instance: randomUUID(), pid: process.pid, started: Date.now(),
+    busy: false, logs: [] };
+  let runId;
+  let heartbeat;
+  let closing = false;
+  const replies = replyListener(persist);
+  function syncReplies() {
+    try {
+      state.dingTalkStream = replies.sync();
+    } catch {
+      state.dingTalkStream = '连接异常';
+    }
+  }
+  const session = new NpmsSession(info => {
+    const changed = state.login?.status !== info.status;
+    state.login = info;
+    persist(changed ? 'NPMS ' + info.status : undefined);
+  });
+
+  function persist(message) {
+    state.heartbeat = Date.now();
+    if (message) {
+      state.logs.unshift({ time: state.heartbeat, message });
+      state.logs.length = Math.min(100, state.logs.length);
+    }
+    const temp = stateFile + '.' + process.pid + '.tmp';
+    fs.writeFileSync(temp, JSON.stringify(state), { mode: 0o600 });
+    fs.renameSync(temp, stateFile);
+  }
+
+  function finish(message) {
+    state.last = { time: Date.now(), message };
+    state.busy = false;
+    runId = null;
+    persist(message);
+  }
+
+  async function shutdown() {
+    closing = true;
+    clearInterval(heartbeat);
+    replies.close();
+    await session.close();
+    state.pid = null;
+    persist('管理服务退出');
+    server.close();
+  }
+
+  async function action(name, params) {
+    if (closing) {
+      throw new Error('正在退出');
+    }
+    switch (name) {
+      case 'filters': {
+        const filters = readFilters();
+        const patch = JSON.parse(params.get('filters'));
+        for (const key of ['projectKeywords', 'excludeProjectKeywords', 'titleKeywords', 'excludeTitleKeywords',
+          'timeField', 'startDate', 'endDate', 'recentDays']) {
+          filters[key] = patch[key] ?? undefined;
+        }
+        saveFilters(filters);
+        persist('扫描规则已更新');
+        break;
+      }
+      case 'interval': {
+        const interval = Number(params.get('ms'));
+        if (!Number.isInteger(interval) || interval < 1000 || interval > 2147483647 || process.env.NPMS_POLL_INTERVAL_MS) {
+          throw new Error('间隔需为 1000 至 2147483647 毫秒且未被系统环境变量覆盖');
+        }
+        saveSettings({ NPMS_POLL_INTERVAL_MS: interval });
+        state.interval = interval;
+        persist('巡检间隔更新为 ' + interval / 1000 + ' 秒');
+        break;
+      }
+      case 'approve':
+      case 'reject': {
+        const id = params.get('id');
+        const version = params.get('version');
+        if (!/^\d+$/.test(id) || !version) {
+          throw new Error('缺少审批信息');
+        }
+        refreshConfig();
+        await decide({ id, version, approved: name === 'approve' });
+        persist('#' + id + (name === 'approve' ? ' 已批准，待插件建单' : ' 已拒绝建单'));
+        break;
+      }
+      case 'begin':
+        if (state.busy) {
+          throw new Error('已有会话在巡检');
+        }
+        runId = params.get('runId');
+        if (!runId) {
+          throw new Error('缺少巡检编号');
+        }
+        state.busy = true;
+        state.runStarted = Date.now();
+        state.sessionHeartbeat = state.runStarted;
+        persist('会话开始巡检');
+        break;
+      case 'pulse':
+      case 'finish':
+        if (!state.busy || runId !== params.get('runId')) {
+          throw new Error('当前巡检编号不匹配');
+        }
+        state.sessionHeartbeat = Date.now();
+        if (name === 'finish') {
+          const total = Number(params.get('total'));
+          const passed = Number(params.get('passed'));
+          const summary = total > 0 ? '，自动验收通过 ' + passed + '/' + total : '';
+          finish((params.get('ok') === 'true' ? '会话巡检完成' : '会话巡检异常') + summary);
+        }
+        break;
+      case 'shutdown':
+        if (state.busy || session.busy) {
+          throw new Error('请等待当前会话巡检结束');
+        }
+        await shutdown();
+        break;
+      default:
+        throw new Error('未知操作');
+    }
+  }
+
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const { host, origin } = req.headers;
+    if ('http://' + host !== address || (origin && origin !== address)) {
+      return res.writeHead(403).end();
+    }
+    try {
+      if (req.url === '/favicon.ico') {
+        return res.writeHead(204).end();
+      }
+      if (req.method === 'GET' && assets.has(req.url)) {
+        const file = new URL('.' + (req.url === '/' ? '/panel.html' : req.url), import.meta.url);
+        const bytes = fs.readFileSync(file);
+        return res.writeHead(200, { 'Content-Type': assets.get(req.url) + '; charset=utf-8' }).end(bytes);
+      }
+      const key = req.headers['x-autonpms'];
+      const url = new URL(req.url, address);
+      const status = req.method === 'GET' && url.pathname === '/api/status';
+      if (!url.pathname.startsWith('/api/') || (!status && req.method !== 'POST') ||
+          (key !== state.instance && !(status && key === 'panel'))) {
+        return res.writeHead(403).end();
+      }
+      res.setHeader('Content-Type', 'application/json');
+      if (!status) {
+        const name = url.pathname.slice(5);
+        if (['login', 'scan', 'check', 'snapshot'].includes(name) && !closing) {
+          const result = await session.run(name);
+          return res.end(JSON.stringify({ instance: state.instance, result, login: state.login }));
+        }
+        await action(name, url.searchParams);
+      }
+      const data = await readState().catch(() => ({ bugs: {}, warning: '缺陷状态读取失败' }));
+      const counts = {};
+      const bugs = Object.values(data.bugs).map(bug => {
+        const a = bug.analysis;
+        const stage = a?.status || (bug.currentlyAssignedOpen ? 'pending-analysis' : 'history');
+        counts[stage] = (counts[stage] || 0) + 1;
+        return { id: bug.id, title: bug.title, stage, branch: a?.developmentBranch, workitem: a?.workitemId,
+          summary: a?.summary, issue: a?.issue, reproductionSteps: a?.reproductionSteps, repositories: a?.targets ?? a?.repositories, criteria: a?.acceptanceCriteria, uncertainties: a?.uncertainties,
+          validation: a?.validation?.summary, report: a?.validation?.documentPath };
+      });
+      let filters;
+      try {
+        filters = readFilters();
+      } catch {
+        data.warning = '扫描规则格式有误，请检查 NPMS_BUG_FILTERS';
+      }
+      res.end(JSON.stringify({ ...state, filters, address, service: state.pid ? 'online' : 'offline',
+        version: data.updatedAt, warning: data.warning, bugs, counts }));
+    } catch (error) {
+      res.writeHead(409).end(JSON.stringify({ error: error.message }));
+    }
+  });
+
+  // 由操作系统独占本机端口，只有绑定成功的进程才写心跳。
+  server.listen(config.daemonPort, '127.0.0.1', () => {
+    fs.mkdirSync(config.settingsDir, { recursive: true });
+    const previous = snapshot();
+    state.logs = previous.logs;
+    state.last = previous.last;
+    state.interval = config.pollIntervalMs;
+    if (!Number.isInteger(state.interval) || state.interval < 1000 || state.interval > 2147483647) {
+      throw new Error('巡检间隔配置无效');
+    }
+    syncReplies();
+    persist('管理服务启动');
+    heartbeat = setInterval(() => {
+      syncReplies();
+      if (state.busy && Date.now() - state.sessionHeartbeat > 120000) {
+        finish('巡检会话失联');
+      } else {
+        persist();
+      }
+    }, 15000);
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
+  });
+  return server;
+}
+
+if (process.argv[1] === entry) {
+  startServer();
+}

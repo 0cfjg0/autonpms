@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AutoNPMS · 巡检控制台</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script type="module" src="/panel.js"></script>
+</head>
+<body>
+<header><div class="row">
+  <strong>AutoNPMS</strong><span>巡检控制台</span><small id="service">连接中</small>
+</div></header>
+<main>
+  <div id="error" role="alert"></div>
+  <div class="row">
+    <h1 id="phase">正在读取状态</h1>
+    <div class="actions">
+      <code id="loop"></code>
+      <button id="copy" class="primary">复制定时命令</button>
+    </div>
+  </div>
+  <dl id="metrics"></dl>
+  <div class="row login-row">
+    <strong>NPMS</strong>
+    <span id="loginState" role="status">未检测</span>
+    <button id="login">扫码登录</button>
+    <span id="streamState"></span>
+  </div>
+  <form id="settings" class="row">
+    <label>默认间隔 <input id="seconds" type="number" min="1" max="2147483" required step="0.001"> 秒</label>
+    <button>保存</button><span id="saved" role="status"></span>
+  </form>
+  <details id="rules">
+    <summary>扫描规则</summary>
+    <form id="rulesForm">
+      <label>项目包含<input name="projectKeywords" placeholder="项目关键词，逗号分隔"></label>
+      <label>项目排除<input name="excludeProjectKeywords"></label>
+      <label>标题包含<input name="titleKeywords" placeholder="标题关键词，逗号分隔"></label>
+      <label>标题排除<input name="excludeTitleKeywords"></label>
+      <label>时间字段<select name="timeField">
+        <option value="createdAt">创建时间</option>
+        <option value="assignedAt">指派时间</option>
+        <option value="updatedAt">最后修改时间</option>
+      </select></label>
+      <label>开始日期<input name="startDate" type="date"></label>
+      <label>结束日期<input name="endDate" type="date"></label>
+      <label>最近天数<input name="recentDays" type="number" min="1" max="36500" placeholder="不限"></label>
+      <div class="row">
+        <button class="primary">保存规则</button>
+        <button type="button" id="clearRules">清空条件</button>
+        <span id="rulesStatus" role="status"></span>
+      </div>
+    </form>
+  </details>
+  <div id="counts"></div>
+  <div class="row tabs">
+    <button id="list" aria-pressed="true">缺陷列表</button>
+    <button id="events" aria-pressed="false">运行日志</button>
+    <select id="filter" aria-label="筛选状态"></select>
+  </div>
+  <section id="content"></section>
+  <dialog>
+    <h2 id="title"></h2><p id="detail"></p>
+    <div class="actions">
+      <button id="close">关闭</button>
+      <button data-action="reject">拒绝建单</button>
+      <button data-action="approve" class="primary">批准建单</button>
+    </div>
+  </dialog>
+</main>
+</body>
+</html>

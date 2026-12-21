@@ -1,7 +1,22 @@
 import fs from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { config } from './config.js';
+
+async function installChromium() {
+  const resolve = createRequire(import.meta.url).resolve;
+  const cli = path.join(path.dirname(resolve('playwright/package.json')), 'cli.js');
+  try {
+    await promisify(execFile)(process.execPath, [cli, 'install', 'chromium'], {
+      windowsHide: true, timeout: 600000, maxBuffer: 4 * 1024 * 1024
+    });
+  } catch (error) {
+    throw new Error('Chromium 自动安装失败，请检查网络和浏览器缓存写权限后重试。' + error.message.slice(0, 300));
+  }
+}
 
 export class NpmsBrowser {
   constructor(options = {}) {
@@ -14,11 +29,20 @@ export class NpmsBrowser {
   async start() {
     await fs.mkdir(config.profileDir, { recursive: true });
     await fs.mkdir(config.artifactDir, { recursive: true });
-    this.context = await chromium.launchPersistentContext(config.profileDir, {
+    const launch = () => chromium.launchPersistentContext(config.profileDir, {
       headless: this.headless,
       viewport: { width: 1440, height: 900 },
       ignoreHTTPSErrors: false
     });
+    try {
+      this.context = await launch();
+    } catch (error) {
+      if (!error.message.includes("Executable doesn't exist")) {
+        throw error;
+      }
+      await installChromium();
+      this.context = await launch();
+    }
     this.context.setDefaultTimeout(config.timeoutMs);
     this.page = this.context.pages()[0] ?? await this.context.newPage();
   }
@@ -35,26 +59,26 @@ export class NpmsBrowser {
     return this.page.url();
   }
 
-  async isLoggedIn() {
-    const loginHints = await this.page.locator('input[type="password"], input[name*="password" i]').count();
-    const urlLooksLikeLogin = /(?:login|signin|auth)/i.test(this.page.url());
-    return loginHints === 0 && !urlLooksLikeLogin && new URL(this.page.url()).origin === new URL(config.npmsUrl).origin;
-  }
-
-  async waitForManualLogin() {
-    if (await this.isLoggedIn()) {
+  async isLoggedIn(timeout = 10000) {
+    const target = new URL(config.npmsUrl);
+    try {
+      await this.page.waitForFunction(({ origin, route }) => {
+        const url = new URL(location.href);
+        if (url.origin !== origin || (route && url.searchParams.get('f') !== route)) {
+          return false;
+        }
+        const text = document.body?.innerText || '';
+        return !document.querySelector('input[type="password"]') &&
+          Boolean(document.querySelector('a[href*="bugID="], #bugList, #bugForm') ||
+            /共\s*\d+\s*项|暂无(?:数据|记录|缺陷|Bug)/i.test(text));
+      }, { origin: target.origin, route: target.searchParams.get('f') }, { timeout });
       return true;
+    } catch (error) {
+      if (error.name === 'TimeoutError') {
+        return false;
+      }
+      throw error;
     }
-    if (this.headless) {
-      throw new Error('当前未登录，NPMS_HEADLESS=true 时无法进行人工登录。请先运行 npm run npms:login。');
-    }
-    console.log('请在打开的浏览器中完成 NPMS 登录，完成后回到终端按回车继续。');
-    await new Promise((resolve) => process.stdin.once('data', resolve));
-    await this.page.goto(config.npmsUrl, { waitUntil: 'domcontentloaded' });
-    if (!(await this.isLoggedIn())) {
-      throw new Error('未检测到有效登录态。');
-    }
-    return true;
   }
 
   async listAssignedOpenBugs(limit = config.limit) {

@@ -5,16 +5,20 @@
   "description": "NPMS read-only inspection tool for local defect automation",
   "type": "module",
   "scripts": {
+    "plugin:build": "node scripts/build-plugin.mjs",
+    "plugin:check": "node scripts/build-plugin.mjs --check",
+    "daemon": "node src/daemon-cli.js",
+    "test": "node --test",
     "npms:login": "node src/cli.js login",
     "npms:check": "node src/cli.js check",
     "npms:snapshot": "node src/cli.js snapshot",
     "npms:watch": "node src/cli.js watch",
-    "npms:autopilot": "node src/cli.js autopilot",
     "dingtalk:test": "node src/cli.js test-notification",
     "mcp": "node src/mcp-server.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "dingtalk-stream": "2.1.5",
     "playwright": "^1.52.0",
     "zod": "^4.6.7"
   }
