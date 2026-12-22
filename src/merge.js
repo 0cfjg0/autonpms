@@ -29,7 +29,7 @@ function entries(state) {
   });
 }
 
-const token = p => p.repoId + '!' + p.number;
+export const token = p => p.repoId + '!' + p.number;
 
 export async function notifyPull(p, send = notifyMarkdown) {
   if (p.notice || p.mergedAt) {
@@ -55,31 +55,9 @@ export async function notifyPull(p, send = notifyMarkdown) {
   p.notificationError = '钉钉通知未送达';
 }
 
-export function approveMerges(state, message, text) {
-  const sender = message.senderStaffId;
-  const all = text === '全部合并';
-  const candidates = entries(state).filter(p => !p.approved && p.notice?.robotCode === message.robotCode &&
-    p.notice.userIds.includes(sender) && p.notice.at <= Number(message.createAt));
-  const selected = new Set();
-  if (all) {
-    for (const p of candidates) {
-      selected.add(p);
-    }
-  } else {
-    const keys = text.slice(2).trim().split(/[\s,，、]+/);
-    for (const key of keys) {
-      const found = candidates.filter(p => key === token(p) || /^(?:MR|#|!)?\d+$/i.test(key) &&
-        key.replace(/^(?:MR|#|!)/i, '') === String(p.number));
-      if (found.length !== 1) {
-        return { sender, merge: true, ids: [] };
-      }
-      selected.add(found[0]);
-    }
-  }
-  for (const p of selected) {
-    p.approved = { sender, msgId: message.msgId, at: Date.now(), commit: p.commit };
-  }
-  return { sender, merge: true, ids: [...selected].map(token) };
+export function availableMerges(state, message) {
+  return entries(state).filter(p => !p.approved && p.notice?.robotCode === message.robotCode &&
+    p.notice.userIds.includes(message.sender) && p.notice.at <= message.sentAt);
 }
 
 export function registerMerge(server, result) {

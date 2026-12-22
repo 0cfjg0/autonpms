@@ -129,7 +129,7 @@ npm run npms:snapshot
 /loop 5m /autonpms:autonpms tick
 ```
 
-在同一会话中要求查看或取消 autonpms 定时任务。以 Claude Code 实际任务列表为准，关闭会话后停止。插件缓存需更新并重载。定时巡检按钉钉分别批准的范围建单和合入。详见[钉钉回复审批](plugins/autonpms/USER_GUIDE.md#钉钉回复审批)。
+在同一会话中要求查看或取消 autonpms 定时任务。以 Claude Code 实际任务列表为准，关闭会话后停止。插件缓存需更新并重载。启用钉钉回复后，用 `/loop 1m /autonpms:autonpms inbox` 让当前模型独立处理单聊文本、追问和结果反馈。普通巡检也会读取积压消息。详见[钉钉回复审批](plugins/autonpms/USER_GUIDE.md#钉钉回复审批)。
 
 ## 本机管理面板
 

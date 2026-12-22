@@ -12,7 +12,7 @@ test('钉钉分仓审批、全部合并、复查与 NPMS 已解决回写', async
     DINGTALK_USER_IDS: 'user', DINGTALK_ROBOT_CODE: 'bot', AUTOWONDER_WORKSPACE_ID: '1' });
   const { config } = await import('../src/config.js');
   const { registerMerge, notifyPull } = await import('../src/merge.js');
-  const { decideFromDingTalk } = await import('../src/approval.js');
+  const { enqueueReply, registerInbox } = await import('../src/dingtalk-inbox.js');
   const { resolveMerged } = await import('../src/npms-session.js');
   const { NpmsBrowser } = await import('../src/npms-browser.js');
   const { readState, saveState } = await import('../src/state-store.js');
@@ -33,18 +33,37 @@ test('钉钉分仓审批、全部合并、复查与 NPMS 已解决回写', async
     workspaceId: 1, approval: { approved: true }, delivery: { statusCategory: 'DONE' },
     targets: [41, 42].map(id => ({ id, branch: 'main' })), developmentBranch: 'fix/test',
     validation: { passed: true, pulls } } } } });
-  const reply = (content, msgId, createAt = Date.now()) => decideFromDingTalk({ conversationType: '1',
+  registerInbox({ registerTool(name, schema, fn) { tools[name] = fn; } }, value => value, async () => ({ sent: true }));
+  const reply = (content, msgId, createAt = Date.now()) => enqueueReply({ conversationType: '1',
     msgtype: 'text', robotCode: 'bot', senderStaffId: 'user', senderCorpId: 'corp', chatbotCorpId: 'corp',
     createAt, msgId, text: { content } });
-  assert.deepEqual((await reply('全部合并', 'old', 1)).ids, []);
-  assert.deepEqual((await reply('合并 12', 'ambiguous')).ids, []);
-  assert.deepEqual((await reply('合并 41!12', 'one')).ids, ['41!12']);
+  const next = () => tools.next_dingtalk_message({});
+  const finish = ticket => tools.reply_dingtalk_message({ ticket, text: '已处理' });
+  const apply = (ticket, merge) => tools.apply_dingtalk_decision({ ticket, merge, approve: [], reject: [] });
+  await reply('全部合并', 'old', 1);
+  const old = await next();
+  assert.deepEqual(old.merges, []);
+  await assert.rejects(apply(old.ticket, ['41!12']), /范围/);
+  await finish(old.ticket);
+  await reply('合并 12', 'ambiguous');
+  const ambiguous = await next();
+  assert.deepEqual(ambiguous.merges.map(m => m.key), ['41!12', '42!12']);
+  await assert.rejects(apply(ambiguous.ticket, ['12']), /范围/);
+  await finish(ambiguous.ticket);
+  await reply('只合第一个', 'one');
+  const one = await next();
+  await apply(one.ticket, ['41!12']);
+  await finish(one.ticket);
   assert.equal(await reply('全部合并', 'one'), null);
   const [first] = (await tools.merge_queue()).tasks;
   await assert.rejects(tools.record_merged_pull({ ...first, merged: true, commit: 'changed' }), /不一致/);
   assert.equal((await tools.record_merged_pull({ ...first, merged: true })).resolve, false);
   assert.deepEqual(await resolveMerged({}), []);
-  assert.deepEqual((await reply('全部合并', 'two')).ids, ['42!12']);
+  await reply('剩下的也合并', 'two');
+  const two = await next();
+  assert.deepEqual(two.merges.map(m => m.key), ['42!12']);
+  await apply(two.ticket, ['42!12']);
+  await finish(two.ticket);
   const [second] = (await tools.merge_queue()).tasks;
   assert.equal((await tools.record_merged_pull({ ...second, merged: true })).resolve, true);
   assert.ok((await resolveMerged({ async resolveBug() { throw new Error('登录失效'); } }))[0].error);

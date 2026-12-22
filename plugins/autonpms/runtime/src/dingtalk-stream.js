@@ -1,15 +1,15 @@
 import { DWClient, TOPIC_ROBOT } from 'dingtalk-stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { config, refreshConfig } from './config.js';
-import { decideFromDingTalk } from './approval.js';
+import { enqueueReply } from './dingtalk-inbox.js';
 import { notifyMarkdown } from './dingtalk.js';
 
 export async function handleReply(frame, ack, log, send = notifyMarkdown) {
   const message = JSON.parse(frame.data);
-  let decision;
+  let queued;
   for (let attempt = 0; ; attempt++) {
     try {
-      decision = await decideFromDingTalk(message);
+      queued = await enqueueReply(message);
       break;
     } catch (error) {
       if (!error.message.includes('已有巡检或状态更新') || attempt >= 120) {
@@ -19,18 +19,17 @@ export async function handleReply(frame, ack, log, send = notifyMarkdown) {
     }
   }
   ack();
-  if (!decision) {
+  if (!queued) {
     return;
   }
-  const { ids, approved, sender } = decision;
-  const title = decision.merge ? (ids.length ? '已批准合并，等待会话巡检' : '未匹配或编号重复，请使用仓库ID!MR编号') :
-    !ids.length ? '未匹配到可审批的缺陷' : approved ? '已批准，等待插件建单' : '已拒绝建单';
-  const text = title + (ids.length ? '（' + ids.length + ' 条）\n\n' + ids.map(id => '#' + id).join('、') : '');
-  log('钉钉 ' + text);
+  const { sender } = queued;
+  const title = 'AutoNPMS 已收到';
+  const text = '消息已入队，等待当前会话处理。';
+  log('钉钉单聊消息已入队');
   try {
     await send({ title, text }, { userIds: [sender] });
   } catch {
-    log('钉钉审批已处理，回执发送失败');
+    log('钉钉消息已入队，回执发送失败');
   }
 }
 

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -68,8 +69,39 @@ test('钉钉单聊决策、全部通过、回执去重和插件领取', async t 
   await send('全部通过', 'e');
   await send('全部通过', 'e');
   assert.equal(ack, 6);
-  assert.equal(replies.length, 2);
-  assert.match(replies[1].text, /#2、#3/);
+  assert.equal(replies.length, 3);
+  assert.equal((await readState()).bugs[1].analysis.status, 'awaiting-create-approval');
+  const { registerInbox } = await import('../src/dingtalk-inbox.js');
+  const handlers = {};
+  let failed = true;
+  registerInbox({ registerTool(name, schema, fn) {
+    handlers[name] = input => fn(z.object(schema.inputSchema).parse(input || {}));
+  } }, value => value, async (msg, options) => {
+    assert.deepEqual(options.userIds, ['user']);
+    if (failed) {
+      failed = false;
+      return { sent: false };
+    }
+    return { sent: true };
+  });
+  const next = handlers.next_dingtalk_message;
+  const apply = handlers.apply_dingtalk_decision;
+  const reply = handlers.reply_dingtalk_message;
+  const question = await next();
+  assert.equal(question.text, '不要全部通过');
+  assert.ok((await next()).empty);
+  assert.equal((await reply({ ticket: question.ticket, text: '需要处理哪几条？' })).sent, false);
+  assert.ok((await next()).redelivery);
+  const no = await next();
+  assert.equal(no.history[0].reply, '需要处理哪几条？');
+  await assert.rejects(apply({ ticket: no.ticket, reject: ['1', '7'] }), /范围/);
+  await apply({ ticket: no.ticket, reject: ['1'] });
+  await assert.rejects(apply({ ticket: no.ticket, approve: ['2'] }), /已执行/);
+  await reply({ ticket: no.ticket, text: '已拒绝 #1' });
+  const yes = await next();
+  assert.deepEqual(yes.candidates.map(b => b.id), ['2', '3']);
+  await apply({ ticket: yes.ticket, approve: ['2', '3'] });
+  await reply({ ticket: yes.ticket, text: '已批准' });
   const result = (await readState()).bugs;
   assert.equal(result[1].analysis.status, 'create-rejected');
   for (const id of ['4', '5', '6', '7']) {
@@ -77,6 +109,9 @@ test('钉钉单聊决策、全部通过、回执去重和插件领取', async t 
   }
   await client.connect(new StdioClientTransport({ command: process.execPath, args: ['src/mcp-server.js'], env: process.env }));
   const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  await send('昨天教学大纲那个单为什么卡住了？', 'natural', { createAt: Date.now() });
+  const incoming = JSON.parse((await call('next_dingtalk_message')).content[0].text);
+  assert.equal(incoming.text, '昨天教学大纲那个单为什么卡住了？');
   const detail = await call('get_bug', { id: '2' });
   assert.equal(detail.content.find(item => item.type === 'image').data, png.toString('base64'));
   const run = JSON.parse((await call('begin_inspection')).content[0].text);

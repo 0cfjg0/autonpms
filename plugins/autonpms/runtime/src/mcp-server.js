@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { pendingPulls, registerPulls } from './pull-requests.js';
+import { registerInbox } from './dingtalk-inbox.js';
 import { imagePath, readImage, sourceMarkdown } from './bug-source.js';
 import { issueSchema, latestExecution, needsRecovery, reportIssue } from './workitem-health.js';
 import { branchFor, checkPlan, planSchema, planSummary, writeDeliveryFiles } from './delivery-plan.js';
@@ -149,6 +150,7 @@ server.registerTool('finish_inspection', {
 });
 
 registerPulls(server, result);
+registerInbox(server, result);
 
 server.registerTool('get_setup_status', {
   description: '查看 autonpms 首次使用配置状态。凭证只返回是否已配置，不返回密钥。',
