@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { json } from 'node:stream/consumers';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -32,14 +34,19 @@ export function health(state) {
 }
 
 async function request(action, state) {
-  const response = await fetch(address + '/api/' + action, {
-    method: action === 'status' ? 'GET' : 'POST',
-    headers: { 'X-Autonpms': state.instance },
-    redirect: 'error',
-    signal: AbortSignal.timeout(['login', 'scan', 'check', 'snapshot', 'resolve'].includes(action.split('?')[0]) ? 1800000 : 2500)
+  // 批量巡检可能超过 fetch 内置的响应头等待时间。
+  const longRunning = ['login', 'scan', 'check', 'snapshot', 'resolve'].includes(action.split('?')[0]);
+  const response = await new Promise((resolve, reject) => {
+    const req = httpRequest(address + '/api/' + action, {
+      method: action === 'status' ? 'GET' : 'POST',
+      headers: { 'X-Autonpms': state.instance },
+      signal: AbortSignal.timeout(longRunning ? 1800000 : 2500)
+    }, resolve);
+    req.once('error', reject);
+    req.end();
   });
-  const data = await response.json();
-  if (!response.ok || data.instance !== state.instance) {
+  const data = await json(response);
+  if (response.statusCode < 200 || response.statusCode >= 300 || data.instance !== state.instance) {
     throw new Error(data.error || '管理端口被其他服务占用');
   }
   return data;
