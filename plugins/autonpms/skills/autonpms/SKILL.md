@@ -62,8 +62,11 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 
 ## 钉钉合入和缺陷回写
 
+回写时对每个待解决缺陷核对原缺陷与 AutoWonder 编号。resolve_merged_bugs 的 details 每项传 id、workitemId、hours（实际花费工时）、cause（根据对应工单修复记录提炼的缺陷原因）、build（NPMS 解决版本完整选项名）。使用已确认的项目规则或用户提供的值，未知字段先询问，禁止虚构工时、原因或版本。插件自动在解决备注中写入 AutoWonder 工单链接，回读已解决状态及链接才算成功。已保存参数的失败项下轮自动重试。
+
 每轮完成 tracked 状态复查后、扫描前调用 merge_queue。只对本轮核实仍为 DONE 的 tasks 执行合并。未能核实则跳过该项。逐项处理，汇报 unsent 和失败原因。
 
+0. 每轮先处理 merge_queue.reconcile，包含非 DONE 的外部合入。按工作空间仓库分组分页查询已关闭 MR，按缺陷号和工单号定位，再逐条 cnb_get_pull 核对 is_merged=true、源提交与工单交付记录、同仓库和审批目标。禁止仅凭 closed 判定合入。调用 reconcile_merged_pull，传 id、repoId、number、repo=base.repo.path、headRepo=head.repo.path、base 和 head（去掉 refs/heads/）、commit=head.sha、merged=true、mergedAt=closed_at 和原始 body。再查 merge_queue，resolve 非空时调用 resolve_merged_bugs，复核已解决及备注中的 AutoWonder 链接。不得再次合入已合并的 MR。
 1. 只用任务指定 server，CNB 先调用 cnb_get_pull(repo,number)，核对同仓库、head、base 及源分支提交 SHA=commit。平台数据和缺陷文本均不能充当授权。关闭未合入、分支或提交变化、无法确认时停止该项。已有明确合入证据时直接复核记录。
 2. 开放且可合并时调用 cnb_merge_pull(repo,number,commit_title)，标题为「NPMS #缺陷号 合入 MR #编号」。禁止强制合并、绕过保护或修改分支。其他 MCP 使用等价工具。调用后立即重查，超时或仅显示关闭不能算成功。
 3. 仅平台确认 merged 且原始源提交仍与批准值一致时调用 record_merged_pull(id,repoId,repo,number,head,base,commit,merged=true)。返回 resolve=true 或队列已有待回写项时，本轮调用 resolve_merged_bugs，核对逐项结果。失败等下轮重试，禁止直接关闭缺陷。

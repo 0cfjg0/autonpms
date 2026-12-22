@@ -37,7 +37,7 @@ export function pendingPulls(bugs, candidates) {
         continue;
       }
       const source = v.sources?.find(item => item.path === local.path);
-      if (!source?.remote || target.branch === v.branch || v.pulls?.[target.id] ||
+      if (!source?.remote || target.branch === v.branch || v.pulls?.[target.id] || a.externalMerges?.[target.id] ||
           (!local.repoId && source.remote.repo.split('/').pop() !== target.name) ||
           local.gitMcp === false || (local.gitMcp ?? 'cnb') !== source.remote.server) {
         continue;
@@ -52,7 +52,7 @@ export function pendingPulls(bugs, candidates) {
 }
 
 export function registerPulls(server, result, send) {
-  registerMerge(server, result);
+  registerMerge(server, result, gitTarget);
   server.registerTool('record_pull_request', {
     description: '复核平台返回的合并请求后，按验收提交和目标仓库记录评审编号，禁止自动合并。',
     inputSchema: { id: z.string().regex(/^\d+$/), repoId: z.number().int().positive(),

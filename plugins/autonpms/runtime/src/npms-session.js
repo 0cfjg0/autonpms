@@ -146,6 +146,11 @@ export async function resolveMerged(browser) {
       }
       try {
         await browser.resolveBug(bug);
+        bug.analysis.workitemUrl = 'https://autowonder.newcapec.cn/workitems/' + bug.analysis.workitemId;
+        if (bug.analysis.issue) {
+          bug.analysis.lastIssue = bug.analysis.issue;
+          delete bug.analysis.issue;
+        }
         bug.status = '已解决';
         bug.currentlyAssignedOpen = false;
         bug.analysis.status = 'resolved';
@@ -158,6 +163,9 @@ export async function resolveMerged(browser) {
       }
       await saveState(state);
     });
+    if (/登录|页面跳转/.test(results.at(-1)?.error)) {
+      break;
+    }
   }
   return results;
 }

@@ -144,7 +144,9 @@ export class NpmsBrowser {
     return [...bugs.values()];
   }
 
-  async resolveBug({ id, href }) {
+  async resolveBug({ id, href, analysis }) {
+    const workitem = 'https://autowonder.newcapec.cn/workitems/' + analysis.workitemId;
+    const note = 'AutoWonder 工单：' + workitem;
     const origin = new URL(config.npmsUrl).origin;
     const matches = (url, action) => {
       const route = new URL(url);
@@ -155,6 +157,11 @@ export class NpmsBrowser {
       throw new Error('原缺陷链接不匹配');
     }
     const page = await this.context.newPage();
+    let alert = '';
+    page.on('dialog', async dialog => {
+      alert = dialog.message().slice(0, 240);
+      await dialog.dismiss();
+    });
     try {
       const read = async () => {
         await page.goto(href, { waitUntil: 'domcontentloaded' });
@@ -165,7 +172,14 @@ export class NpmsBrowser {
         return text.match(/(?:Bug\s*状态|缺陷状态)[\t ]+([^\r\n]+)/i)?.[1]?.trim();
       };
       const status = await read();
+      const verifyNote = async () => {
+        if (!(await page.locator('body').innerText()).includes(workitem) &&
+            !await page.locator('a').evaluateAll((links, url) => links.some(a => a.href === url), workitem)) {
+          throw new Error('未核实 AutoWonder 工单链接');
+        }
+      };
       if (/^(已解决|解决|resolved)$/i.test(status)) {
+        await verifyNote();
         return;
       }
       if (!/^(激活|未解决|active)$/i.test(status)) {
@@ -188,12 +202,54 @@ export class NpmsBrowser {
         throw new Error('无法确认已修复选项');
       }
       await choice.selectOption('fixed', { force: true });
+      const build = form.locator('select[name="resolvedBuild"]');
+      if (await build.count()) {
+        const detail = analysis.resolution;
+        if (!detail || detail.workitemId !== analysis.workitemId || detail.id !== id ||
+            !Number.isFinite(detail.hours) || !detail.cause || !detail.build) {
+          throw new Error('请补齐花费工时、缺陷原因及解决版本');
+        }
+        const values = await build.evaluate((el, label) => Array.from(el.options)
+          .filter(o => !o.disabled && o.value && o.text.trim() === label).map(o => o.value), detail.build);
+        if (values.length !== 1) {
+          throw new Error('解决版本不存在或不唯一：' + detail.build);
+        }
+        await build.selectOption(values[0], { force: true });
+        await form.locator('[name="resolvedHours"]').fill(String(detail.hours));
+        await form.locator('[name="bugCause"]').fill(detail.cause);
+      }
+      const comment = form.locator('textarea[name="comment"]');
+      const editor = form.locator('iframe.ke-edit-iframe');
+      if (await editor.count()) {
+        await editor.contentFrame().locator('body').evaluate((body, url) => {
+          const link = document.createElement('a');
+          link.href = url;
+          link.textContent = url;
+          body.replaceChildren('AutoWonder 工单：', link);
+          body.dispatchEvent(new Event('input', { bubbles: true }));
+        }, workitem);
+      }
+      await comment.evaluate((el, value) => { el.value = value; }, note);
+      await page.route('**/*', async route => {
+        const req = route.request();
+        if (req.method() === 'POST' && matches(req.url(), 'resolve') &&
+            ![workitem, encodeURIComponent(workitem)].some(url => req.postData()?.includes(url))) {
+          return route.abort();
+        }
+        return route.fallback();
+      });
       const response = page.waitForResponse(r => r.request().method() === 'POST' &&
         matches(r.url(), 'resolve'), { timeout: 10000 }).catch(() => null);
       await form.locator('button[type="submit"], input[type="submit"], #submit').first().click();
-      if (!(await response) || !/^(已解决|解决|resolved)$/i.test(await read())) {
-        throw new Error('未确认已解决，请检查权限及解决版本等必填项');
+      const saved = await response;
+      await saved?.finished().catch(() => {});
+      const reason = await page.locator('.text-danger:visible, .alert-danger:visible, .help-block:visible')
+        .allTextContents().catch(() => []);
+      if (!/^(已解决|解决|resolved)$/i.test(await read())) {
+        throw new Error('未确认已解决：' + (alert || reason.join(' ').trim() ||
+          (saved ? '服务器返回 ' + saved.status() + '，请核对解决表单' : '未收到提交响应，请核对备注和必填项')));
       }
+      await verifyNote();
     } finally {
       await page.close();
     }

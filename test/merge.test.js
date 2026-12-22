@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { chromium } from 'playwright';
+import { execFileSync } from 'node:child_process';
 
 test('钉钉分仓审批、全部合并、复查与 NPMS 已解决回写', async t => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'merge-test-'));
@@ -30,7 +31,7 @@ test('钉钉分仓审批、全部合并、复查与 NPMS 已解决回写', async
   }
   const href = new URL('/index.php?m=bug&f=view&bugID=1', config.npmsUrl).href;
   await saveState({ bugs: { 1: { id: '1', href, analysis: { status: 'pending-merge-approval',
-    workspaceId: 1, approval: { approved: true }, delivery: { statusCategory: 'DONE' },
+    workspaceId: 1, workitemId: 11971, approval: { approved: true }, delivery: { statusCategory: 'DONE' },
     targets: [41, 42].map(id => ({ id, branch: 'main' })), developmentBranch: 'fix/test',
     validation: { passed: true, pulls } } } } });
   registerInbox({ registerTool(name, schema, fn) { tools[name] = fn; } }, value => value, async () => ({ sent: true }));
@@ -74,17 +75,48 @@ test('钉钉分仓审批、全部合并、复查与 NPMS 已解决回写', async
   let posts = 0;
   await npms.context.route('**/*', route => {
     const request = route.request();
-    if (request.method() === 'POST' && request.postData() === 'resolution=fixed') {
+    const url = 'https://autowonder.newcapec.cn/workitems/11971';
+    if (request.method() === 'POST') {
+      const fields = new URLSearchParams(request.postData());
+      assert.equal(fields.get('resolution'), 'fixed');
+      assert.equal(fields.get('comment'), 'AutoWonder 工单：' + url);
+      assert.equal(fields.get('resolvedBuild'), '8');
+      assert.equal(fields.get('resolvedHours'), '0.5');
+      assert.equal(fields.get('bugCause'), '测试原因');
       posts++;
     }
     const body = request.url() === href ?
       '<table><tr><td>Bug状态</td><td>' + (posts ? '已解决' : '激活') +
-      '</td></tr></table><a href="?m=bug&f=resolve&bugID=1">解决</a>' :
-      '<form method="post"><select name="resolution"><option value="fixed">已修复</option></select><button id="submit">保存</button></form>';
+      '</td></tr></table><a href="?m=bug&f=resolve&bugID=1">解决</a>' + (posts ? url : '') :
+      '<form method="post"><textarea name="comment"></textarea><select name="resolution"><option value="fixed">已修复</option></select>' +
+      '<select name="resolvedBuild"><option></option><option value="8">V8.0</option></select>' +
+      '<input name="resolvedHours"><input name="bugCause"><button id="submit">保存</button></form>';
     return route.fulfill({ contentType: 'text/html; charset=utf-8', body });
   });
+  assert.match((await resolveMerged(npms))[0].error, /花费工时/);
+  assert.equal(posts, 0);
+  const state = await readState();
+  const a = state.bugs[1].analysis;
+  a.resolution = { id: '1', workitemId: 11971, hours: 0.5, cause: '测试原因', build: 'V8.0' };
+  await saveState(state);
   assert.deepEqual(await resolveMerged(npms), [{ id: '1', status: '已解决' }]);
   assert.deepEqual(await resolveMerged(npms), []);
   assert.equal(posts, 1);
   assert.equal((await readState()).bugs[1].analysis.status, 'resolved');
+  const { gitTarget } = await import('../src/pull-requests.js');
+  registerMerge({ registerTool(name, schema, fn) { tools[name] = fn; } }, value => value, gitTarget);
+  execFileSync('git', ['init', '--quiet', home]);
+  execFileSync('git', ['-C', home, 'remote', 'add', 'origin', 'https://cnb.cool/team/demo.git']);
+  config.repositories = JSON.stringify([{ repoId: 41, path: home }]);
+  a.status = 'workitem-decision';
+  delete a.validation;
+  a.targets = [{ id: 41, name: 'demo', branch: 'main' }];
+  await saveState(state);
+  const external = { id: '1', repoId: 41, number: 7, repo: 'team/demo', headRepo: 'team/demo',
+    head: 'fix/external', base: 'main', commit: 'a'.repeat(40), mergedAt: new Date().toISOString(),
+    merged: true, body: 'NPMS #1 · AutoWonder #11971' };
+  await assert.rejects(tools.reconcile_merged_pull({ ...external, body: 'NPMS #11 · AutoWonder #11971' }), /关联/);
+  await assert.rejects(tools.reconcile_merged_pull({ ...external, base: 'wrong' }), /不匹配/);
+  assert.ok((await tools.reconcile_merged_pull(external)).resolve);
+  assert.deepEqual((await tools.merge_queue()).resolve, ['1']);
 });

@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { validationRepos } from './workspace-repos.js';
 import { config } from './config.js';
 import { notifyMarkdown } from './dingtalk.js';
 import { readState, saveState, withStateLock } from './state-store.js';
@@ -12,7 +15,15 @@ function eligible(bug) {
 
 export function readyToResolve(bug) {
   const a = bug.analysis;
-  return eligible(bug) && a.targets.every(t => a.validation.pulls?.[t.id]?.mergedAt);
+  if (!a?.targets?.length || !a.workitemId || !a.approval?.approved || a.workspaceId !== config.autoWonderWorkspaceId ||
+      ['resolved', 'workitem-deleted', 'workitem-canceled'].includes(a.status)) {
+    return false;
+  }
+  return a.targets.every(t => {
+    const external = a.externalMerges?.[t.id];
+    return (external?.mergedAt && external.workitemId === a.workitemId && external.base === t.branch) ||
+      (eligible(bug) && a.validation.pulls?.[t.id]?.mergedAt);
+  });
 }
 
 function entries(state) {
@@ -24,7 +35,7 @@ function entries(state) {
         const source = a.validation.sources?.find(s => s.remote?.repo === p.repo && s.commit === p.commit);
         p.server = source?.remote.server;
       }
-      return p && !p.mergedAt && p.server && p.base === t.branch && p.head === a.developmentBranch ? [p] : [];
+      return p && !a.externalMerges?.[t.id] && !p.mergedAt && p.server && p.base === t.branch && p.head === a.developmentBranch ? [p] : [];
     });
   });
 }
@@ -60,7 +71,41 @@ export function availableMerges(state, message) {
     p.notice.userIds.includes(message.sender) && p.notice.at <= message.sentAt);
 }
 
-export function registerMerge(server, result) {
+export function registerMerge(server, result, gitTarget) {
+  server.registerTool('reconcile_merged_pull', {
+    description: '核实外部已合入 MR。提交平台实际仓库、分支、源提交、合入时间和关联缺陷及工单的正文。',
+    inputSchema: {
+      id: z.string().regex(/^\d+$/), repoId: z.number().int().positive(), number: z.coerce.number().int().positive(),
+      repo: z.string(), headRepo: z.string(), base: z.string(), head: z.string(), commit: z.string().regex(/^[a-f0-9]{40}$/i),
+      merged: z.literal(true), mergedAt: z.string().datetime({ offset: true }), body: z.string()
+    }
+  }, async input => withStateLock(async () => {
+    const state = await readState();
+    const bug = state.bugs[input.id];
+    const a = bug?.analysis;
+    const target = a?.targets?.find(t => t.id === input.repoId);
+    if (!target || !a.workitemId || !a.approval?.approved || a.workspaceId !== config.autoWonderWorkspaceId ||
+        ['resolved', 'workitem-canceled', 'workitem-deleted'].includes(a.status) ||
+        Date.parse(input.mergedAt) < Date.parse(a.createdAt) || input.headRepo !== input.repo ||
+        input.base !== target.branch || input.head === input.base) {
+      throw new Error('MR 与当前缺陷或目标分支不匹配');
+    }
+    const [local] = validationRepos([target], JSON.parse(config.repositories));
+    const { stdout } = await promisify(execFile)('git', ['remote', 'get-url', 'origin'], { cwd: local.path });
+    const remote = gitTarget(stdout.trim(), local);
+    const saved = a.validation?.pulls?.[target.id];
+    const linked = new RegExp('AutoWonder(?: 工单)?[：: ]*#' + a.workitemId + '(?![0-9])').test(input.body) &&
+      new RegExp('(?:bugID=|NPMS #)' + bug.id + '(?![0-9])').test(input.body);
+    if (remote?.repo !== input.repo || (saved ? saved.number !== input.number || saved.repo !== input.repo ||
+        saved.head !== input.head || saved.commit !== input.commit || saved.base !== input.base : !linked)) {
+      throw new Error('仓库、MR 或原始缺陷和工单关联证据不符');
+    }
+    const { body, headRepo, ...record } = input;
+    a.externalMerges ||= {};
+    a.externalMerges[target.id] = { ...record, workitemId: a.workitemId };
+    await saveState(state);
+    return result({ id: bug.id, resolve: readyToResolve(bug) });
+  }));
   server.registerTool('merge_queue', {
     description: '重发未送达的 MR 通知，返回钉钉已批准的合并任务和待回写缺陷。',
     inputSchema: {}
@@ -76,7 +121,10 @@ export function registerMerge(server, result) {
       }
     }
     await saveState(state);
-    return result({ tasks, resolve: Object.values(state.bugs).filter(readyToResolve).map(b => b.id),
+    const reconcile = Object.values(state.bugs).filter(b => b.analysis?.workitemId && b.analysis.approval?.approved &&
+      !['resolved', 'workitem-canceled', 'workitem-deleted'].includes(b.analysis.status) && !readyToResolve(b))
+      .map(b => ({ id: b.id, workitemId: b.analysis.workitemId, targets: b.analysis.targets, createdAt: b.analysis.createdAt }));
+    return result({ tasks, reconcile, resolve: Object.values(state.bugs).filter(readyToResolve).map(b => b.id),
       unsent: entries(state).filter(p => !p.notice).map(token) });
   }));
 
@@ -98,7 +146,23 @@ export function registerMerge(server, result) {
   }));
 
   server.registerTool('resolve_merged_bugs', {
-    description: '通过已登录的 NPMS 会话将所有仓库已合入的原缺陷改为已解决并复核。',
-    inputSchema: {}
-  }, async () => result((await manage('resolve')).result));
+    description: '按缺陷保存核实的花费工时、原因、解决版本，回写已合入的原缺陷并核实备注链接。',
+    inputSchema: { details: z.array(z.object({ id: z.string().regex(/^\d+$/), workitemId: z.number().int().positive(),
+      hours: z.number().nonnegative(), cause: z.string().trim().min(1), build: z.string().trim().min(1) })).optional() }
+  }, async ({ details }) => {
+    if (details?.length) {
+      await withStateLock(async () => {
+        const state = await readState();
+        for (const detail of details) {
+          const bug = state.bugs[detail.id];
+          if (!bug || !readyToResolve(bug) || bug.analysis.workitemId !== detail.workitemId) {
+            throw new Error('缺陷与待回写工单不匹配 #' + detail.id);
+          }
+          bug.analysis.resolution = detail;
+        }
+        await saveState(state);
+      });
+    }
+    return result((await manage('resolve')).result);
+  });
 }
