@@ -62,7 +62,7 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 
 ## 钉钉合入和缺陷回写
 
-回写时对每个待解决缺陷核对原缺陷与 AutoWonder 编号。resolve_merged_bugs 的 details 每项传 id、workitemId、hours（实际花费工时）、cause（根据对应工单修复记录提炼的缺陷原因）、build（NPMS 解决版本完整选项名）。使用已确认的项目规则或用户提供的值，未知字段先询问，禁止虚构工时、原因或版本。插件自动在解决备注中写入 AutoWonder 工单链接，回读已解决状态及链接才算成功。已保存参数的失败项下轮自动重试。
+回写前逐条核对原缺陷和工单。调用 get_workitem_delivery_progress(id=工单号,workspaceId) 取 totalDurationMs 原值，再用 list_workitem_comments 读取开发完成和评审记录，按缺陷号、交付分支或提交排除串单。模型据此提炼一句缺陷原因，说明触发条件及导致错误的逻辑，禁止照抄标题、现象或需求，证据不足则保留待处理并说明。调用 resolve_merged_bugs，details 每项传 id、workitemId、totalDurationMs 和 cause。插件自动换算为小时并保留两位小数，选择首个有效解决版本，备注填入 AutoWonder 工单链接。回读已解决状态及链接才算成功。
 
 每轮完成 tracked 状态复查后、扫描前调用 merge_queue。只对本轮核实仍为 DONE 的 tasks 执行合并。未能核实则跳过该项。逐项处理，汇报 unsent 和失败原因。
 

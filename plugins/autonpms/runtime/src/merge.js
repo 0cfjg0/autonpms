@@ -15,6 +15,10 @@ function eligible(bug) {
 
 export function readyToResolve(bug) {
   const a = bug.analysis;
+  if (a?.status === 'resolved') {
+    return Boolean(a.workspaceId === config.autoWonderWorkspaceId && a.workitemId &&
+      a.resolution?.pendingCause && a.resolution.workitemId === a.workitemId && a.resolution.id === bug.id);
+  }
   if (!a?.targets?.length || !a.workitemId || !a.approval?.approved || a.workspaceId !== config.autoWonderWorkspaceId ||
       ['resolved', 'workitem-deleted', 'workitem-canceled'].includes(a.status)) {
     return false;
@@ -146,23 +150,24 @@ export function registerMerge(server, result, gitTarget) {
   }));
 
   server.registerTool('resolve_merged_bugs', {
-    description: '按缺陷保存核实的花费工时、原因、解决版本，回写已合入的原缺陷并核实备注链接。',
+    description: '传入工单交付进度 totalDurationMs 和从对应工单提取的缺陷原因。自动换算工时，选首个有效版本并核实解决备注。',
     inputSchema: { details: z.array(z.object({ id: z.string().regex(/^\d+$/), workitemId: z.number().int().positive(),
-      hours: z.number().nonnegative(), cause: z.string().trim().min(1), build: z.string().trim().min(1) })).optional() }
+      totalDurationMs: z.number().int().positive(), cause: z.string().trim().min(1) })).optional() }
   }, async ({ details }) => {
     if (details?.length) {
       await withStateLock(async () => {
         const state = await readState();
         for (const detail of details) {
           const bug = state.bugs[detail.id];
-          if (!bug || !readyToResolve(bug) || bug.analysis.workitemId !== detail.workitemId) {
+          if (!bug || !readyToResolve(bug) || bug.analysis.status === 'resolved' || bug.analysis.workitemId !== detail.workitemId) {
             throw new Error('缺陷与待回写工单不匹配 #' + detail.id);
           }
-          bug.analysis.resolution = detail;
+          bug.analysis.resolution = { ...detail, hours: Math.round(detail.totalDurationMs / 36000) / 100 };
         }
         await saveState(state);
       });
     }
-    return result((await manage('resolve')).result);
+    const action = details?.length ? 'resolve?ids=' + details.map(d => d.id).join(',') : 'resolve';
+    return result((await manage(action)).result);
   });
 }

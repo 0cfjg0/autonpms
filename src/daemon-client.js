@@ -36,7 +36,7 @@ async function request(action, state) {
     method: action === 'status' ? 'GET' : 'POST',
     headers: { 'X-Autonpms': state.instance },
     redirect: 'error',
-    signal: AbortSignal.timeout(['login', 'scan', 'check', 'snapshot', 'resolve'].includes(action) ? 1800000 : 2500)
+    signal: AbortSignal.timeout(['login', 'scan', 'check', 'snapshot', 'resolve'].includes(action.split('?')[0]) ? 1800000 : 2500)
   });
   const data = await response.json();
   if (!response.ok || data.instance !== state.instance) {

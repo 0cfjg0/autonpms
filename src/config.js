@@ -54,7 +54,7 @@ export function refreshConfig() {
   npmsUrl: value('NPMS_URL', 'https://npms.newcapec.cn/index.php?m=my&f=bug&type=assignedTo'),
   profileDir: path.resolve(projectDir, value('NPMS_PROFILE_DIR', '.npms/browser-profile')),
   artifactDir: path.resolve(projectDir, value('NPMS_ARTIFACT_DIR', 'artifacts/npms')),
-  headless: String(value('NPMS_HEADLESS', 'false')).toLowerCase() === 'true',
+  headless: String(value('NPMS_HEADLESS', 'true')).trim().toLowerCase() !== 'false',
   timeoutMs: Number(value('NPMS_TIMEOUT_MS', '30000')),
   limit: Number(value('NPMS_LIMIT', '0')),
   pollIntervalMs: Number(value('NPMS_POLL_INTERVAL_MS', '300000')),

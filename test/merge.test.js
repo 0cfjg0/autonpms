@@ -89,20 +89,46 @@ test('钉钉分仓审批、全部合并、复查与 NPMS 已解决回写', async
       '<table><tr><td>Bug状态</td><td>' + (posts ? '已解决' : '激活') +
       '</td></tr></table><a href="?m=bug&f=resolve&bugID=1">解决</a>' + (posts ? url : '') :
       '<form method="post"><textarea name="comment"></textarea><select name="resolution"><option value="fixed">已修复</option></select>' +
-      '<select name="resolvedBuild"><option></option><option value="8">V8.0</option></select>' +
+      '<select name="resolvedBuild"><option></option><option disabled>停用</option><option value="8">主干</option><option>V8.0</option></select>' +
       '<input name="resolvedHours"><input name="bugCause"><button id="submit">保存</button></form>';
     return route.fulfill({ contentType: 'text/html; charset=utf-8', body });
   });
-  assert.match((await resolveMerged(npms))[0].error, /花费工时/);
+  assert.match((await resolveMerged(npms))[0].error, /工单执行时长/);
   assert.equal(posts, 0);
   const state = await readState();
   const a = state.bugs[1].analysis;
-  a.resolution = { id: '1', workitemId: 11971, hours: 0.5, cause: '测试原因', build: 'V8.0' };
+  a.resolution = { id: '1', workitemId: 11971, hours: 0.5, cause: '测试原因' };
   await saveState(state);
   assert.deepEqual(await resolveMerged(npms), [{ id: '1', status: '已解决' }]);
   assert.deepEqual(await resolveMerged(npms), []);
   assert.equal(posts, 1);
   assert.equal((await readState()).bugs[1].analysis.status, 'resolved');
+  assert.equal((await readState()).bugs[1].analysis.resolution.build, '主干');
+  const resolved = await readState();
+  resolved.bugs[1].analysis.resolution.pendingCause = '点击监听重复绑定';
+  await saveState(resolved);
+  let cause = '人工更新';
+  let updates = 0;
+  await npms.context.route('**/*', route => {
+    const req = route.request();
+    if (req.method() === 'POST') {
+      updates++;
+      cause = new URLSearchParams(req.postData()).get('bugCause');
+    }
+    const body = req.url() === href ?
+      'https://autowonder.newcapec.cn/workitems/11971<a href="?m=bug&f=edit&bugID=1">编辑</a>' :
+      '<form method="post"><input name="status" value="resolved"><input name="resolution" value="fixed">' +
+      '<select name="resolvedBuild"><option>主干</option></select><input name="resolvedHours" value="0.5">' +
+      '<input name="bugCause" value="' + cause + '"><button type="submit">保存</button></form>';
+    return route.fulfill({ contentType: 'text/html; charset=utf-8', body });
+  });
+  assert.match((await resolveMerged(npms))[0].error, /人工修改/);
+  assert.equal(updates, 0);
+  cause = '测试原因';
+  assert.equal((await resolveMerged(npms))[0].corrected, true);
+  assert.equal(cause, '点击监听重复绑定');
+  assert.deepEqual(await resolveMerged(npms), []);
+  assert.equal(updates, 1);
   const { gitTarget } = await import('../src/pull-requests.js');
   registerMerge({ registerTool(name, schema, fn) { tools[name] = fn; } }, value => value, gitTarget);
   execFileSync('git', ['init', '--quiet', home]);

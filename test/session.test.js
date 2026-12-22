@@ -30,7 +30,8 @@ test('同一浏览器跨巡检保留会话 Cookie，失效时只提醒一次', a
   await once(server, 'listening');
   Object.assign(process.env, { AUTONPMS_HOME: root, NPMS_PROFILE_DIR: path.join(root, 'profile'),
     NPMS_ARTIFACT_DIR: root, NPMS_URL: 'http://127.0.0.1:' + server.address().port + '/',
-    NPMS_HEADLESS: 'true', NPMS_LOGIN_REMINDER: 'true', NPMS_BUG_FILTERS: '{}' });
+    NPMS_LOGIN_REMINDER: 'true', NPMS_BUG_FILTERS: '{}' });
+  delete process.env.NPMS_HEADLESS;
   const { NpmsSession } = await import('../src/npms-session.js');
   let reminders = 0;
   const session = new NpmsSession(() => {}, undefined, async () => {
@@ -44,12 +45,20 @@ test('同一浏览器跨巡检保留会话 Cookie，失效时只提醒一次', a
   });
   await session.run('scan');
   const browser = session.browser;
+  assert.ok(browser.headless);
+  // 用无界面实例模拟刚完成扫码的浏览器，验证真实的会话 Cookie 移交。
+  browser.headless = false;
+  await session.finishLogin(browser);
+  const background = session.browser;
+  assert.notEqual(background, browser);
+  assert.ok(background.headless);
+  assert.equal(session.status, '已登录');
   await session.run('scan');
-  assert.equal(session.browser, browser);
+  assert.equal(session.browser, background);
   assert.equal(session.status, '已登录');
   valid = false;
-  const check = browser.isLoggedIn.bind(browser);
-  browser.isLoggedIn = () => check(150);
+  const check = background.isLoggedIn.bind(background);
+  background.isLoggedIn = () => check(150);
   await assert.rejects(session.run('scan'), /登录态失效/);
   await assert.rejects(session.run('scan'), /登录态失效/);
   assert.equal(reminders, 1);

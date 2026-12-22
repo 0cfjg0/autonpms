@@ -144,6 +144,71 @@ export class NpmsBrowser {
     return [...bugs.values()];
   }
 
+  async correctCause({ id, href, analysis }) {
+    const detail = analysis.resolution;
+    const origin = new URL(config.npmsUrl).origin;
+    const matches = (url, action) => {
+      const u = new URL(url);
+      return u.origin === origin && u.searchParams.get('m') === 'bug' &&
+        u.searchParams.get('f') === action && u.searchParams.getAll('bugID').join() === id;
+    };
+    if (!matches(href, 'view') || analysis.status !== 'resolved' || !detail.pendingCause) {
+      throw new Error('原因修正与原缺陷不匹配');
+    }
+    const inspect = async page => {
+      await page.goto(href, { waitUntil: 'domcontentloaded' });
+      const url = 'https://autowonder.newcapec.cn/workitems/' + analysis.workitemId;
+      if (!matches(page.url(), 'view') || !(await page.locator('body').innerText()).includes(url)) {
+        throw new Error('请核对登录状态及原工单链接');
+      }
+      const links = await page.locator('a[href]').evaluateAll(items => items.map(item => item.href));
+      const edit = links.find(link => matches(link, 'edit'));
+      if (!edit) {
+        throw new Error('缺少原缺陷编辑入口');
+      }
+      await page.goto(edit, { waitUntil: 'networkidle' });
+      const form = page.locator('form:has([name=bugCause])');
+      const values = await form.evaluate(f => ({
+        action: f.action, status: f.status.value, resolution: f.resolution.value,
+        hours: Number(f.resolvedHours.value), build: f.resolvedBuild.selectedOptions[0].text.trim(),
+        cause: f.bugCause.value.trim()
+      }));
+      if (!matches(page.url(), 'edit') || !matches(values.action, 'edit') ||
+          values.status !== 'resolved' || values.resolution !== 'fixed' || values.build !== detail.build ||
+          !Number.isFinite(values.hours) || Math.abs(values.hours - detail.hours) > 0.051) {
+        throw new Error('状态、版本或工时已变化，跳过原因修正');
+      }
+      return { form, values };
+    };
+    const page = await this.context.newPage();
+    try {
+      const { form, values } = await inspect(page);
+      if (values.cause === detail.pendingCause) {
+        return;
+      }
+      if (values.cause !== detail.cause.trim()) {
+        throw new Error('缺陷原因已被修改，保留人工修改');
+      }
+      await form.locator('[name=bugCause]').fill(detail.pendingCause);
+      const response = page.waitForResponse(r => r.request().method() === 'POST' &&
+        r.url() === values.action, { timeout: 12000 }).catch(() => null);
+      await form.locator('button[type=submit], input[type=submit], #submit').first().click();
+      const saved = await response;
+      await saved?.finished().catch(() => {});
+      const check = await this.context.newPage();
+      try {
+        const { values: after } = await inspect(check);
+        if (after.cause !== detail.pendingCause || after.hours !== values.hours) {
+          throw new Error('未确认原因修正结果');
+        }
+      } finally {
+        await check.close();
+      }
+    } finally {
+      await page.close();
+    }
+  }
+
   async resolveBug({ id, href, analysis }) {
     const workitem = 'https://autowonder.newcapec.cn/workitems/' + analysis.workitemId;
     const note = 'AutoWonder 工单：' + workitem;
@@ -163,23 +228,23 @@ export class NpmsBrowser {
       await dialog.dismiss();
     });
     try {
-      const read = async () => {
-        await page.goto(href, { waitUntil: 'domcontentloaded' });
-        if (!matches(page.url(), 'view')) {
+      const read = async target => {
+        await target.goto(href, { waitUntil: 'domcontentloaded' });
+        if (!matches(target.url(), 'view')) {
           throw new Error('缺陷页面跳转，请检查登录和权限');
         }
-        const text = await page.locator('body').innerText();
+        const text = await target.locator('body').innerText();
         return text.match(/(?:Bug\s*状态|缺陷状态)[\t ]+([^\r\n]+)/i)?.[1]?.trim();
       };
-      const status = await read();
-      const verifyNote = async () => {
-        if (!(await page.locator('body').innerText()).includes(workitem) &&
-            !await page.locator('a').evaluateAll((links, url) => links.some(a => a.href === url), workitem)) {
+      const status = await read(page);
+      const verifyNote = async target => {
+        if (!(await target.locator('body').innerText()).includes(workitem) &&
+            !await target.locator('a').evaluateAll((links, url) => links.some(a => a.href === url), workitem)) {
           throw new Error('未核实 AutoWonder 工单链接');
         }
       };
       if (/^(已解决|解决|resolved)$/i.test(status)) {
-        await verifyNote();
+        await verifyNote(page);
         return;
       }
       if (!/^(激活|未解决|active)$/i.test(status)) {
@@ -206,15 +271,19 @@ export class NpmsBrowser {
       if (await build.count()) {
         const detail = analysis.resolution;
         if (!detail || detail.workitemId !== analysis.workitemId || detail.id !== id ||
-            !Number.isFinite(detail.hours) || !detail.cause || !detail.build) {
-          throw new Error('请补齐花费工时、缺陷原因及解决版本');
+            !Number.isFinite(detail.hours) || !detail.cause) {
+          throw new Error('请补齐工单执行时长及缺陷原因');
         }
-        const values = await build.evaluate((el, label) => Array.from(el.options)
-          .filter(o => !o.disabled && o.value && o.text.trim() === label).map(o => o.value), detail.build);
-        if (values.length !== 1) {
-          throw new Error('解决版本不存在或不唯一：' + detail.build);
+        const first = await build.evaluate(el => {
+          const option = Array.from(el.options).find(o => !o.matches(':disabled') && !o.hidden &&
+            o.value.trim() && o.text.trim() && !/^请选择/.test(o.text.trim()));
+          return option && { index: option.index, label: option.text.trim() };
+        });
+        if (!first) {
+          throw new Error('没有可选的解决版本');
         }
-        await build.selectOption(values[0], { force: true });
+        await build.selectOption({ index: first.index }, { force: true });
+        detail.build = first.label;
         await form.locator('[name="resolvedHours"]').fill(String(detail.hours));
         await form.locator('[name="bugCause"]').fill(detail.cause);
       }
@@ -245,11 +314,17 @@ export class NpmsBrowser {
       await saved?.finished().catch(() => {});
       const reason = await page.locator('.text-danger:visible, .alert-danger:visible, .help-block:visible')
         .allTextContents().catch(() => []);
-      if (!/^(已解决|解决|resolved)$/i.test(await read())) {
-        throw new Error('未确认已解决：' + (alert || reason.join(' ').trim() ||
-          (saved ? '服务器返回 ' + saved.status() + '，请核对解决表单' : '未收到提交响应，请核对备注和必填项')));
+      // NPMS 保存成功会刷新原窗口，用独立标签页复查，避免导航互相中断。
+      const check = await this.context.newPage();
+      try {
+        if (!/^(已解决|解决|resolved)$/i.test(await read(check))) {
+          throw new Error('未确认已解决：' + (alert || reason.join(' ').trim() ||
+            (saved ? '服务器返回 ' + saved.status() + '，请核对解决表单' : '未收到提交响应，请核对备注和必填项')));
+        }
+        await verifyNote(check);
+      } finally {
+        await check.close();
       }
-      await verifyNote();
     } finally {
       await page.close();
     }

@@ -40,7 +40,41 @@ export class NpmsSession {
     }
   }
 
-  async run(action) {
+  async openBrowser(headless) {
+    await this.close();
+    const browser = this.create({ headless });
+    await browser.start();
+    this.browser = browser;
+    this.profile = config.profileDir;
+    this.url = config.npmsUrl;
+    browser.context.once('close', () => {
+      if (this.browser === browser) {
+        clearInterval(this.poll);
+        this.poll = null;
+        this.browser = null;
+        this.update('浏览器已关闭');
+      }
+    });
+    return browser;
+  }
+
+  async finishLogin(browser) {
+    if (config.headless && !browser.headless) {
+      // Chromium 退出时会清理会话 Cookie，仅在内存中移交给同一配置目录。
+      const cookies = await browser.context.cookies();
+      const background = await this.openBrowser(true);
+      await background.context.addCookies(cookies);
+      await background.openAssignedBugs();
+      if (!(await background.isLoggedIn(10000))) {
+        await this.expired();
+        return;
+      }
+    }
+    this.reminded = false;
+    this.update('已登录');
+  }
+
+  async run(action, ids) {
     if (this.busy) {
       throw new Error('NPMS 浏览器正在使用中，请稍后重试');
     }
@@ -55,22 +89,10 @@ export class NpmsSession {
         }
         throw new Error('等待钉钉扫码，请完成登录后重试');
       }
-      if (!this.browser || this.browser.page.isClosed() || (login && this.browser.headless) ||
+      const headless = !login && config.headless;
+      if (!this.browser || this.browser.page.isClosed() || this.browser.headless !== headless ||
           this.profile !== config.profileDir || this.url !== config.npmsUrl) {
-        await this.close();
-        const browser = this.create({ headless: !login && config.headless });
-        await browser.start();
-        this.browser = browser;
-        this.profile = config.profileDir;
-        this.url = config.npmsUrl;
-        browser.context.once('close', () => {
-          if (this.browser === browser) {
-            clearInterval(this.poll);
-            this.poll = null;
-            this.browser = null;
-            this.update('浏览器已关闭');
-          }
-        });
+        await this.openBrowser(headless);
       }
       const browser = this.browser;
       if (login) {
@@ -85,13 +107,12 @@ export class NpmsSession {
         await this.expired();
         throw new Error('NPMS 登录态失效，请在面板点击扫码登录');
       }
-      this.reminded = false;
-      this.update('已登录');
+      await this.finishLogin(browser);
       if (login) {
         return this.status;
       }
       if (action === 'resolve') {
-        return await resolveMerged(browser);
+        return await resolveMerged(browser, ids);
       }
       if (action === 'check') {
         return await inspect(browser);
@@ -124,10 +145,14 @@ export class NpmsSession {
           clearInterval(this.poll);
           this.poll = null;
           if (ok) {
-            this.reminded = false;
+            await this.finishLogin(browser);
+          } else {
+            await this.close();
+            this.update('扫码超时');
           }
-          this.update(ok ? '已登录' : '扫码超时');
         }
+      } catch {
+        this.update('登录态移交失败，请重新扫码');
       } finally {
         this.busy = false;
       }
@@ -135,9 +160,12 @@ export class NpmsSession {
   }
 }
 
-export async function resolveMerged(browser) {
+export async function resolveMerged(browser, ids) {
   const results = [];
   for (const { id } of Object.values((await readState()).bugs).filter(readyToResolve)) {
+    if (ids && !ids.includes(id)) {
+      continue;
+    }
     await withStateLock(async () => {
       const state = await readState();
       const bug = state.bugs[id];
@@ -145,6 +173,16 @@ export async function resolveMerged(browser) {
         return;
       }
       try {
+        if (bug.analysis.status === 'resolved') {
+          const detail = bug.analysis.resolution;
+          await browser.correctCause(bug);
+          detail.cause = detail.pendingCause;
+          delete detail.pendingCause;
+          delete bug.analysis.resolveError;
+          await saveState(state);
+          results.push({ id, status: '已解决', corrected: true });
+          return;
+        }
         await browser.resolveBug(bug);
         bug.analysis.workitemUrl = 'https://autowonder.newcapec.cn/workitems/' + bug.analysis.workitemId;
         if (bug.analysis.issue) {

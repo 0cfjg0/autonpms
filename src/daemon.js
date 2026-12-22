@@ -163,7 +163,7 @@ export function startServer() {
       if (!status) {
         const name = url.pathname.slice(5);
         if (['login', 'scan', 'check', 'snapshot', 'resolve'].includes(name) && !closing) {
-          const result = await session.run(name);
+          const result = await session.run(name, url.searchParams.get('ids')?.split(','));
           return res.end(JSON.stringify({ instance: state.instance, result, login: state.login }));
         }
         await action(name, url.searchParams);
