@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { validationRepos } from './workspace-repos.js';
+import { localDelivery } from './workitem-queue.js';
 import { config } from './config.js';
 import { notifyMarkdown } from './dingtalk.js';
 import { readState, saveState, withStateLock } from './state-store.js';
@@ -9,7 +10,7 @@ import { manage } from './daemon-client.js';
 
 function eligible(bug) {
   const a = bug.analysis;
-  return a?.status === 'pending-merge-approval' && !a.issue && a.delivery?.statusCategory === 'DONE' &&
+  return a?.status === 'pending-merge-approval' && !a.issue && (a.delivery?.statusCategory === 'DONE' || localDelivery(a)) &&
     a.approval?.approved && a.validation?.passed && a.targets?.length && a.workspaceId === config.autoWonderWorkspaceId;
 }
 

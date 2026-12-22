@@ -3,6 +3,7 @@ import { config } from './config.js';
 import { notifyPull, registerMerge } from './merge.js';
 import { readState, saveState, withStateLock } from './state-store.js';
 import { validationRepos } from './workspace-repos.js';
+import { localDelivery } from './workitem-queue.js';
 
 export function gitTarget(origin, repo) {
   if (repo.gitMcp === false) {
@@ -25,7 +26,7 @@ export function pendingPulls(bugs, candidates) {
   for (const bug of Object.values(bugs)) {
     const a = bug.analysis;
     const v = a?.validation;
-    if (a?.status !== 'pending-merge-approval' || a.issue || a.delivery?.statusCategory !== 'DONE' ||
+    if (a?.status !== 'pending-merge-approval' || a.issue || (a.delivery?.statusCategory !== 'DONE' && !localDelivery(a)) ||
         !a.approval?.approved || !v?.passed || v.branch !== a.developmentBranch || !a.targets?.length) {
       continue;
     }

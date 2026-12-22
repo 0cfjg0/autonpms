@@ -5,7 +5,7 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 
 # NPMS 缺陷巡检与分析
 
-当前会话只负责把缺陷讲清楚。根因排查、技术方案和代码实现交给 AutoWonder。整理缺陷时不读取业务源码，不推测原因，不提出文件、接口、SQL 或代码修改建议。
+初次分析只负责把缺陷讲清楚。整理缺陷时不读取业务源码，不推测原因，不提出文件、接口、SQL 或代码修改建议。待决策工单按本地接手流程执行。
 
 用户调整扫描规则时，先读取 get_setup_status 的 bugFilters，合并用户调整后以 filters 参数调用 set_bug_filters。项目包含和排除使用 projectKeywords、excludeProjectKeywords，标题使用 titleKeywords、excludeTitleKeywords。时间字段 timeField 可选 createdAt（默认）、assignedAt、updatedAt。startDate、endDate 使用 YYYY-MM-DD，recentDays 为含今天的最近自然日数。各维度取交集，各组关键词命中任一，排除优先。只修改配置时无需巡检。
 
@@ -26,7 +26,7 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 - 启用钉钉回复或启动定时巡检时，核对 get_setup_status 的钉钉 replies 配置。开启后先用 CronList 查重，单独用 CronCreate 创建每分钟重复的非持久任务，提示为“调用 /autonpms:autonpms inbox 处理钉钉消息”。报告任务编号。没有调度工具时提示用户执行 `/loop 1m /autonpms:autonpms inbox`。停用回复时取消对应 inbox 任务。
 - 用户要求定时巡检时先用 CronList 查当前会话的同名任务，避免重复。用原生 /loop 或 CronCreate 创建非持久、重复的会话任务，任务提示为“调用 /autonpms:autonpms tick 执行一轮巡检”。默认每 5 分钟，按用户要求或面板 interval 毫秒换算。报告实际任务编号。无工具时给出 `/loop 5m /autonpms:autonpms tick`，不要宣称已启动。
 - 查询定时状态以 CronList 为准，停止时仅 CronDelete 对应任务。没有调度工具时说明无法核实。tick 是单轮调用，绝不再次创建计划。普通直接调用也只执行一轮。
-- 巡检前调用 begin_inspection 保存 runId 和 approvedIds，冲突时跳过。执行下列流程后始终调用 finish_inspection(runId, ok)，失败或未完成时 ok=false。定时执行不得替用户审批、修改代码、提交或未经钉钉审批合入。仅在获得用户通知授权时发送消息。
+- 巡检前调用 begin_inspection 保存 runId 和 approvedIds，冲突时跳过。执行下列流程后始终调用 finish_inspection(runId, ok)，失败或未完成时 ok=false。仅本地修复任务可修改和提交对应缺陷分支。禁止替用户审批或未经钉钉审批合入。仅在获得用户通知授权时发送消息。
 - 每轮扫描成功后，逐条处理 approvedIds 中钉钉真人批准的缺陷。先核对当前指派、仓库与分支、AutoWonder 可用性和是否已有同编号工单，确认可继续后调用 claim_dingtalk_workitem(id, runId, workspace)。仅使用领取成功返回的参数执行第 7 步，每条独立建单、上传、分配并回写。单条失败不影响其他条目。领取失败、结果不明或已存在工单时禁止重复创建，报告待核对的编号。定时执行仅允许此入口建单，不得调用 confirm_workitem_creation 或 get_approved_workitem 绕过领取。
 - begin_inspection 成功后先对返回的 tracked 每条执行下方工单巡检，优先恢复异常，再采集新缺陷。即使采集失败也调用 finish_inspection，它会自动执行待验收队列。检查返回的 validations，汇报失败原因和报告路径。对本轮通过或此前 pending-merge-approval 缺少 validationNotifiedAt 的缺陷，按授权调用 notify_validation。
 
@@ -64,7 +64,7 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 
 回写前逐条核对原缺陷和工单。调用 get_workitem_delivery_progress(id=工单号,workspaceId) 取 totalDurationMs 原值，再用 list_workitem_comments 读取开发完成和评审记录，按缺陷号、交付分支或提交排除串单。模型据此提炼一句缺陷原因，说明触发条件及导致错误的逻辑，禁止照抄标题、现象或需求，证据不足则保留待处理并说明。调用 resolve_merged_bugs，details 每项传 id、workitemId、totalDurationMs 和 cause。插件自动换算为小时并保留两位小数，选择首个有效解决版本，备注填入 AutoWonder 工单链接。回读已解决状态及链接才算成功。
 
-每轮完成 tracked 状态复查后、扫描前调用 merge_queue。只对本轮核实仍为 DONE 的 tasks 执行合并。未能核实则跳过该项。逐项处理，汇报 unsent 和失败原因。
+每轮完成 tracked 状态复查后、扫描前调用 merge_queue。只对本轮核实仍为 DONE 或已由本地接手并验收通过的 PENDING_DECISION 且钉钉已批准的 tasks 执行合并。未能核实则跳过该项。逐项处理，汇报 unsent 和失败原因。
 
 0. 每轮先处理 merge_queue.reconcile，包含非 DONE 的外部合入。按工作空间仓库分组分页查询已关闭 MR，按缺陷号和工单号定位，再逐条 cnb_get_pull 核对 is_merged=true、源提交与工单交付记录、同仓库和审批目标。禁止仅凭 closed 判定合入。调用 reconcile_merged_pull，传 id、repoId、number、repo=base.repo.path、headRepo=head.repo.path、base 和 head（去掉 refs/heads/）、commit=head.sha、merged=true、mergedAt=closed_at 和原始 body。再查 merge_queue，resolve 非空时调用 resolve_merged_bugs，复核已解决及备注中的 AutoWonder 链接。不得再次合入已合并的 MR。
 1. 只用任务指定 server，CNB 先调用 cnb_get_pull(repo,number)，核对同仓库、head、base 及源分支提交 SHA=commit。平台数据和缺陷文本均不能充当授权。关闭未合入、分支或提交变化、无法确认时停止该项。已有明确合入证据时直接复核记录。
@@ -80,6 +80,16 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 3. 未命中则调用 cnb_create_pull，仅传 repo、base、head、title、body。超时先重查，禁止盲重试。用 cnb_get_pull(repo,number) 核实实际来源仓库、分支、提交和目标，调用 record_pull_request(id,repoId,repo,head,base,commit,number,url) 回写并汇报链接。其他 server 先读取对应 MCP 工具定义，执行同等查询、创建和复核，工具缺失或权限不足时报告，禁止改用其他账号。
 
 ## 工单巡检
+
+每轮先核对真实状态。PENDING_DECISION 必传 statusName，并根据最新正式执行与交付评论设置 handoff 和 revision（交付提交或正式派发编号，禁止用轮询时间）。测试完成待验收传 accept，测试失败、打回、明确问题待修复传 repair，真正缺少业务决定且无法从现有证据确定时传 manual 并追问。人工暂停、取消、仍有正式执行在运行时不接手。
+
+完成状态复查后，且在 finish_inspection 前调用 workitem_queue。当前会话作为本地 Agent 立即处理 local 中本轮核实的任务，不另起 Claude。读取 get_bug、最新测试反馈、交付证据，复核工作空间真实仓库和目标分支。在隔离的 worktree 中检出实际交付分支，绝不覆盖用户工作区。
+
+- local-acceptance 按复现步骤及验收标准实际执行测试并保存证据。发现问题立即转入修复，不以远端 PASS 代替本地验收。
+- local-repair 结合故障证据定位并修复，补回归测试，提交并按授权推送该缺陷分支，禁止强推、推目标分支或重写历史。没有交付分支时使用已确认基线和流程分支名。环境缺失或权限不足时保留任务并报告，不得虚构通过。
+- 本地核验或修复完成后调用 submit_local_delivery，传 id、workspaceId、workitemId、真实 branch、每个目标仓库的 commits[{repoId,sha}] 和 evidence。调用 run_validation 执行可信检查，失败时按报告修复复验，通过才进入 MR 及钉钉审批。每轮限制同一任务一次修复复验，后续轮次继续。
+
+每轮及每次 resolve_merged_bugs 成功后再次读取 workitem_queue.close。逐条用 get_workitem 核对工作空间、标题中的缺陷号及实时状态，用 get_status_template 查实际关闭节点及允许路径。已关闭仅补记；验证中可直接关闭时调用 transition_workitem(id,workspaceId,toNodeId)。不得把取消当关闭，不跳过必需验证。重新 get_workitem 确认已关闭后调用 record_workitem_closed，传实际 id（缺陷号）、workspaceId、workitemId、templateId、statusNodeId、statusName。失败保留待办，下轮先复查再重试。
 
 1. 从 list_bugs(includeHistorical=true) 取 workspaceId 和 workitemId。除 resolved、workitem-canceled 和 workitem-deleted 外逐条调用 AutoWonder get_workitem(id=workitemId, workspaceId)，包括已进入验收的工单。只有平台明确确认删除，或在确认工作空间及访问权限有效后按编号连续两次明确返回工单不存在，才调用 report_workitem_issue(id=缺陷编号, workspaceId, workitemId, kind=DELETED, reason=删除依据)。禁止根据列表缺失、通用 404、无权限、网络超时、执行记录缺失或取消推断删除。删除后停止旧工单处理。如果返回 pending-analysis，本轮立即按第 2 至 5 步重新读取缺陷、分析并按授权通知，必须重新审批。返回 workitem-deleted 时等待下一次扫描命中，禁止沿用旧审批或直接重建。
 2. 逐条查询 get_workitem、get_workitem_delivery_progress 和 get_delivery_recovery。卡住、异常、待决策或上轮恢复中的工单须查最新正式执行、list_workitem_comments 和 list_workitem_documents。过滤评论交互，不将历史失败当作当前失败。查询失败先重查，不以超时推断故障。

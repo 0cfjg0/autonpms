@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { notifyMarkdown } from './dingtalk.js';
+import { assignLocal } from './workitem-queue.js';
 import { writeDeliveryFiles } from './delivery-plan.js';
 import { readState, requeueDeletedWorkitem, saveState, withStateLock } from './state-store.js';
 
@@ -66,6 +67,12 @@ export function reportIssue(input, notify = notifyMarkdown, scannedIds) {
         return { id, status: 'pending-analysis', deletedWorkitemId: workitemId };
       }
       return result();
+    }
+    if (input.statusCategory === 'PENDING_DECISION' && kind === 'ABNORMAL' &&
+        (a.localTask || ['workitem-created', 'workitem-in-progress', 'workitem-recovering', 'workitem-abnormal', 'workitem-decision'].includes(a.status)) &&
+        !['resolved', 'workitem-canceled'].includes(a.status) && assignLocal(bug, input)) {
+      await saveState(state);
+      return { ...result(), localTask: a.localTask };
     }
     if (!['workitem-created', 'workitem-in-progress', 'workitem-recovering', 'workitem-abnormal', 'workitem-decision'].includes(a.status)) {
       throw new Error('工单不在交付中，禁止自动恢复');

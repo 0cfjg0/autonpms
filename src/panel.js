@@ -1,6 +1,7 @@
 const $ = selector => document.querySelector(selector);
 const stages = {
   'pending-plan': '待补充计划', 'workitem-decision': '待人工决策',
+  'local-acceptance': '本地验收', 'local-repair': '本地修复',
   'pending-analysis': '待分析', 'pending-notification': '待通知', 'awaiting-create-approval': '待确认建单',
   'create-approved': '待建单', 'create-rejected': '已拒绝', 'workitem-created': '已建单',
   'workitem-in-progress': '交付中', 'workitem-canceled': '已取消', 'pending-validation': '待验收',

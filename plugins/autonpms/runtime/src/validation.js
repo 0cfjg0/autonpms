@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { config } from './config.js';
 import { validationRepos } from './workspace-repos.js';
 import { branchFor } from './delivery-plan.js';
+import { localDelivery } from './workitem-queue.js';
 import { readState, saveState, withStateLock } from './state-store.js';
 
 function execute(cwd, argv, timeout = 600000) {
@@ -92,7 +93,9 @@ async function plan(analysis) {
       }
       steps.unshift(['准备依赖', profile.prepare]);
     }
-    jobs.push({ repo, steps });
+    const target = analysis.targets?.[jobs.length];
+    const expected = localDelivery(analysis)?.find(item => item.repoId === target?.id)?.sha;
+    jobs.push({ repo, steps, expected });
   }
   if (!jobs.length || !commands.size || commands.size !== covered.size) {
     throw new Error('缺少验收仓库、命令或命令未获授权');
@@ -100,7 +103,7 @@ async function plan(analysis) {
   return jobs;
 }
 
-async function verify({ repo, steps }, branch, checks, evidence) {
+async function verify({ repo, steps, expected }, branch, checks, evidence) {
   const git = (cwd, ...args) => execute(cwd, ['git', ...args], 120000);
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'autonpms-'));
   try {
@@ -109,6 +112,9 @@ async function verify({ repo, steps }, branch, checks, evidence) {
     await git(repo.path, 'clone', '--quiet', '--no-local', '--depth=1', '--single-branch', '--branch', branch, '--', source, temp);
     const head = () => git(temp, 'rev-parse', 'HEAD');
     const commit = await head();
+    if (expected && commit !== expected) {
+      throw new Error('远端分支与本地 Agent 交付提交不一致');
+    }
     const checkBranch = async () => {
       if (await git(temp, 'branch', '--show-current') !== branch || await head() !== commit) {
         throw new Error('验收分支或提交已变化');
@@ -135,7 +141,7 @@ async function verify({ repo, steps }, branch, checks, evidence) {
 }
 
 function eligible(a) {
-  return a?.workitemId && a.delivery?.statusCategory === 'DONE' &&
+  return a?.workitemId && (a.delivery?.statusCategory === 'DONE' || localDelivery(a)) &&
     ['pending-validation', 'validation-failed'].includes(a.status);
 }
 
@@ -159,7 +165,7 @@ export async function validate(id) {
     let summary;
     try {
       const valid = a.plan ? branch === branchFor(a.plan, a.workitemId) : new RegExp('^bugfix/[a-z]+-' + id + '$').test(branch);
-      if (!valid) {
+      if (!valid && !localDelivery(a)) {
         throw new Error('开发分支不符合缺陷编号');
       }
       for (const job of await plan(a)) {
@@ -188,7 +194,7 @@ export async function validatePending(log = () => {}) {
       log('#' + id + ' 开始自动验收');
       const result = await validate(id);
       results.push(result);
-      log('#' + id + (result.status === 'validation-failed' ? ' 验收未通过' : ' 自动检查通过'));
+      log('#' + id + (result.status === 'pending-merge-approval' ? ' 自动检查通过' : ' 验收未通过'));
     } catch {
       results.push({ id, status: 'interrupted', summary: '验收中断或正在执行，下轮检查' });
       log('#' + id + ' 验收中断或正在执行，下轮检查');
@@ -216,6 +222,9 @@ function saveValidation(id, original, validation) {
     await fs.writeFile(documentPath, markdown + '\n', 'utf8');
     analysis.validation = { ...validation, documentPath, updatedAt: new Date().toISOString() };
     analysis.status = validation.passed ? 'pending-merge-approval' : 'validation-failed';
+    if (!validation.passed && localDelivery(analysis)) {
+      analysis.status = 'local-repair';
+    }
     await saveState(state);
     return { id, status: analysis.status, documentPath, summary: validation.summary };
   });

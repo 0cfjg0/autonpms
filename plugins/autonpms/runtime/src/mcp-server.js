@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { pendingPulls, registerPulls } from './pull-requests.js';
 import { registerInbox } from './dingtalk-inbox.js';
+import { registerWorkitemQueue } from './workitem-queue.js';
 import { imagePath, readImage, sourceMarkdown } from './bug-source.js';
 import { issueSchema, latestExecution, needsRecovery, reportIssue } from './workitem-health.js';
 import { branchFor, checkPlan, planSchema, planSummary, writeDeliveryFiles } from './delivery-plan.js';
@@ -151,6 +152,7 @@ server.registerTool('finish_inspection', {
 
 registerPulls(server, result);
 registerInbox(server, result);
+registerWorkitemQueue(server, result);
 
 server.registerTool('get_setup_status', {
   description: '查看 autonpms 首次使用配置状态。凭证只返回是否已配置，不返回密钥。',
@@ -499,6 +501,8 @@ server.registerTool('record_workitem_status', {
     documents: issueSchema.documents,
     sdlcId: issueSchema.sdlcId,
     manualPause: issueSchema.manualPause,
+    handoff: z.enum(['accept', 'repair', 'manual']).optional(),
+    revision: z.string().trim().min(1).optional(),
     health: z.string().nullish(),
     healthReason: z.string().nullish(),
     statusCategory: z.enum(['NEW', 'IN_PROGRESS', 'PENDING_DECISION', 'DONE', 'CANCELED']),
@@ -524,6 +528,9 @@ async function recordNormalStatus({ id, statusCategory, statusName, summary, del
     const bug = getBug(state, id);
     if (!bug.analysis?.workitemId) {
       throw new Error('该缺陷尚未关联 AutoWonder 工单。');
+    }
+    if (bug.analysis.status === 'resolved') {
+      return result({ id, status: 'resolved', skipped: '原缺陷已解决' });
     }
     if (bug.analysis.status === 'workitem-deleted') {
       throw new Error('工单已删除，忽略后续状态更新');
@@ -568,6 +575,7 @@ async function recordNormalStatus({ id, statusCategory, statusName, summary, del
     } else {
       bug.analysis.status = 'workitem-in-progress';
     }
+    delete bug.analysis.localTask;
     delete bug.analysis.validation;
     await saveState(state);
     return result({ id, workitemId: bug.analysis.workitemId, status: bug.analysis.status, delivery: bug.analysis.delivery });
