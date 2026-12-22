@@ -40,6 +40,10 @@ test('交付门禁、可信命令、隔离执行、失败复验与重复调度',
   await save();
   assert.match((await validate('12')).summary, /未获授权/);
   analysis.testCommands.pop();
+  analysis.author = 'other <other@example.invalid>';
+  await save();
+  assert.match((await validate('12')).summary, /作者与审批记录不符/);
+  analysis.author = git('log', '-1', '--format=%an <%ae>');
   await save();
   const events = [];
   await validatePending(event => events.push(event));
@@ -75,6 +79,10 @@ test('交付门禁、可信命令、隔离执行、失败复验与重复调度',
         command: process.execPath, args: ['src/mcp-server.js'], env: { ...process.env, AUTONPMS_USER_INITIALS: 'ab' }
       }));
       const state = await readState();
+      const author = '示例用户 <demo@example.com>';
+      await assert.rejects(call('configure_autonpms', { author: 'no email' }), /作者格式/);
+      await call('configure_autonpms', { author });
+      assert.equal((await call('get_setup_status')).author, author);
       state.bugs[13] = { id: '13', title: '切换学期', currentlyAssignedOpen: true,
         detail: { source: { revision: 'v1', description: '学期切换异常', comments: '测试打回', latestFeedback: '测试打回', images: [] } },
         href: 'https://example.org/13' };
@@ -86,6 +94,10 @@ test('交付门禁、可信命令、隔离执行、失败复验与重复调度',
         repoIds: [5], acceptanceCriteria: ['只显示本学期课程'], testCommands: ['local-test'], uncertainties: []
       });
       const content = await fs.readFile(doc.documentPath, 'utf8');
+      assert.ok(content.includes(author));
+      await call('configure_autonpms', { author: '' });
+      assert.equal((await call('get_setup_status')).author, null);
+      assert.equal((await readState()).bugs[13].analysis.author, author);
       assert.match(content, /仍显示上学期课程[\s\S]*2\. 切换到本学期[\s\S]*只显示本学期课程/);
       assert.doesNotMatch(content, /问题分析|修复方案|local-test/);
       assert.match(content, /course .*develop/);

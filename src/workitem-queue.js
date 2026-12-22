@@ -68,7 +68,7 @@ export function registerWorkitemQueue(server, result) {
         close.push(ref);
       }
       if (bug.currentlyAssignedOpen !== false && a.localTask && ['local-repair', 'local-acceptance'].includes(a.status)) {
-        local.push({ ...ref, task: a.status, reason: a.localTask.reason, targets: a.targets,
+        local.push({ ...ref, task: a.status, reason: a.localTask.reason, targets: a.targets, author: a.author || null,
           branch: a.developmentBranch, criteria: a.acceptanceCriteria, failure: a.validation?.summary });
       }
     }

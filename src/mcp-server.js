@@ -15,7 +15,7 @@ import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { config, refreshConfig, saveSettings } from './config.js';
+import { config, refreshConfig, saveSettings, validAuthor } from './config.js';
 import { readState, saveState, withStateLock } from './state-store.js';
 import { notifyMarkdown } from './dingtalk.js';
 
@@ -76,6 +76,7 @@ function setupStatus() {
     npms: { url: config.npmsUrl, headless: config.headless, limit: config.limit, pollIntervalMs: config.pollIntervalMs },
     autoWonder: { workspaceId: config.autoWonderWorkspaceId || null, agentId: config.autoWonderAgentId || null },
     userInitials: config.userInitials || null,
+    author: config.author || null,
     dingTalk: {
       replies: config.dingTalkReplies,
       mode: config.dingTalkMode || (robotReady ? 'robot' : config.dingTalkWebhook ? 'webhook' : 'unconfigured'),
@@ -171,6 +172,7 @@ server.registerTool('configure_autonpms', {
     pollIntervalMs: z.number().int().min(1000).optional(),
     autoWonderWorkspaceId: z.number().int().positive().optional(),
     autoWonderAgentId: z.number().int().positive().optional(),
+    author: z.string().trim().refine(validAuthor, '作者格式应为 姓名 <邮箱>').optional().describe('Git 作者，空字符串恢复默认身份'),
     userInitials: z.string().regex(/^[A-Za-z]+$/).optional(),
     dingTalkRobotCode: text.optional(),
     dingTalkUserIds: z.array(text).min(1).optional(),
@@ -190,6 +192,7 @@ server.registerTool('configure_autonpms', {
     ...(input.pollIntervalMs === undefined ? {} : { NPMS_POLL_INTERVAL_MS: input.pollIntervalMs }),
     ...(input.autoWonderWorkspaceId === undefined ? {} : { AUTOWONDER_WORKSPACE_ID: input.autoWonderWorkspaceId }),
     ...(input.autoWonderAgentId === undefined ? {} : { AUTOWONDER_AGENT_ID: input.autoWonderAgentId }),
+    ...(input.author === undefined ? {} : { AUTOWONDER_AUTHOR: input.author }),
     ...(input.userInitials === undefined ? {} : { AUTONPMS_USER_INITIALS: input.userInitials.toLowerCase() }),
     ...(input.repositories && { NPMS_REPOSITORIES: JSON.stringify(input.repositories) }),
     ...(input.dingTalkReplies === undefined ? {} : { DINGTALK_REPLIES: input.dingTalkReplies }),
@@ -310,6 +313,10 @@ server.registerTool('save_analysis', {
     throw new Error('该缺陷已进入审批或交付流程，禁止覆盖。');
   }
   analysis.targets = selectTargets(workspace, repoIds);
+  if (!validAuthor(config.author)) {
+    throw new Error('AUTOWONDER_AUTHOR 格式应为 姓名 <邮箱>');
+  }
+  analysis.author = config.author;
   if (analysis.plan) {
     checkPlan(analysis.plan, analysis.targets, config.autoWonderAgentId);
   }
@@ -328,6 +335,7 @@ function defectDescription(analysis, heading) {
   const steps = analysis.reproductionSteps || [];
   return [
     heading + ' 问题现象', analysis.summary,
+    ...(analysis.author ? ['Git Author：' + analysis.author + '。新增提交使用此作者，保留实际提交者。'] : []),
     ...(analysis.feedbackSummary ? [heading + ' 本次打回问题', analysis.feedbackSummary] : []),
     heading + ' 复现步骤', ...(steps.length ? steps.map((step, i) => `${i + 1}. ${step}`) : ['原缺陷未提供，待确认']),
     heading + ' 预期结果', ...analysis.acceptanceCriteria.map(item => '- ' + item),

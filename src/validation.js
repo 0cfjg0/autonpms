@@ -95,7 +95,7 @@ async function plan(analysis) {
     }
     const target = analysis.targets?.[jobs.length];
     const expected = localDelivery(analysis)?.find(item => item.repoId === target?.id)?.sha;
-    jobs.push({ repo, steps, expected });
+    jobs.push({ repo, steps, expected, author: analysis.author });
   }
   if (!jobs.length || !commands.size || commands.size !== covered.size) {
     throw new Error('缺少验收仓库、命令或命令未获授权');
@@ -103,7 +103,7 @@ async function plan(analysis) {
   return jobs;
 }
 
-async function verify({ repo, steps, expected }, branch, checks, evidence) {
+async function verify({ repo, steps, expected, author }, branch, checks, evidence) {
   const git = (cwd, ...args) => execute(cwd, ['git', ...args], 120000);
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'autonpms-'));
   try {
@@ -112,6 +112,13 @@ async function verify({ repo, steps, expected }, branch, checks, evidence) {
     await git(repo.path, 'clone', '--quiet', '--no-local', '--depth=1', '--single-branch', '--branch', branch, '--', source, temp);
     const head = () => git(temp, 'rev-parse', 'HEAD');
     const commit = await head();
+    if (author) {
+      const actual = await git(temp, 'log', '-1', '--format=%an <%ae>');
+      evidence.push('Git Author：' + actual);
+      if (actual !== author) {
+        throw new Error('交付分支 HEAD 作者与审批记录不符，请核对 Git Author');
+      }
+    }
     if (expected && commit !== expected) {
       throw new Error('远端分支与本地 Agent 交付提交不一致');
     }

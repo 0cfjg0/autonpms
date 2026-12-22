@@ -64,6 +64,8 @@ export async function writeDeliveryFiles(bug, workitemId) {
       '# NPMS #' + bug.id + ' · AutoWonder #' + workitemId,
       '审批时间：' + a.approval.at, ...summary,
       'sourceBranch: ' + branch,
+      ...(a.author ? ['Git Author：' + a.author,
+        '新增提交通过 git commit --author 指定以上作者，保留实际 Committer。提交后核对作者姓名和邮箱。'] : []),
       '从已批准起点核对 HEAD，记录各仓库实际 baseCommit、targetBranch、headCommit。返工沿用原分支。',
       '已有相关修复时先验证，避免重复修改。', a.summary
     ],

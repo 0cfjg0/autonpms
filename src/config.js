@@ -6,6 +6,11 @@ const projectDir = path.resolve(process.env.AUTONPMS_HOME || fileURLToPath(new U
 const settingsDir = path.join(projectDir, '.npms');
 const settingsPath = path.join(settingsDir, 'settings.json');
 
+export function validAuthor(value) {
+  return value === '' || (typeof value === 'string' && value.length <= 200 &&
+    /^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._'-]* <[\w.+-]+@[\w.-]+\.[a-z]{2,}>$/iu.test(value));
+}
+
 function loadDotEnv() {
   const values = {};
   try {
@@ -62,6 +67,7 @@ export function refreshConfig() {
   bugFilters: value('NPMS_BUG_FILTERS', '{}'),
   autoWonderWorkspaceId: Number(value('AUTOWONDER_WORKSPACE_ID', '0')),
   autoWonderAgentId: Number(value('AUTOWONDER_AGENT_ID', '0')),
+  author: String(value('AUTOWONDER_AUTHOR', '')).trim(),
   userInitials: value('AUTONPMS_USER_INITIALS', ''),
   dingTalkMode: value('DINGTALK_MODE', ''),
   dingTalkReplies: String(value('DINGTALK_REPLIES', 'false')).toLowerCase() === 'true',

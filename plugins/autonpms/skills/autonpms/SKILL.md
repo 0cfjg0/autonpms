@@ -36,6 +36,8 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 
 ## 工作空间仓库
 
+用户指定 Git 作者时通过 configure_autonpms 的 author 参数设置“姓名 <邮箱>”，空字符串清除。新分析使用保存的作者。处理 workitem_queue.local 时如任务带有 author，新增提交使用 git commit --author 指定该值为单个参数，核对 git log -1 --format="%an <%ae>"。保留实际 Committer 和推送身份，不修改全局 Git 配置或重写历史。
+
 - 用 get_bug.workspaceId 确定目标工作空间。整理缺陷和每次实际建单前分别调用 AutoWonder autowonder_list_repos(workspaceId, page, size=100)，从第 1 页开始，直到返回不足 100 条。将当次查询的仓库 id、name、defaultBranch 原样汇总成 workspace={workspaceId,items}。不可使用本地路径、Git 分支或其他工作空间的数据补全。
 - save_analysis 传 workspace 和根据业务范围选中的 repoIds。目标分支取 defaultBranch，开发分支继续按缺陷编号生成。查询失败、仓库不明或缺少默认分支时暂停该条，列出待确认事项。
 - confirm_workitem_creation(approved=true)、get_approved_workitem、claim_dingtalk_workitem 都要传建单前刚查到的 workspace。复核失败不得创建。旧版只有本地仓库的记录或审批范围变化时，用户明确要求重新整理后调用 save_analysis(replaceTargets=true)，重新发送并等待审批。
