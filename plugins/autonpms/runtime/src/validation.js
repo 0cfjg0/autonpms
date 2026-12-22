@@ -1,3 +1,4 @@
+import { gitTarget } from './pull-requests.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -127,6 +128,7 @@ async function verify({ repo, steps }, branch, checks, evidence) {
         throw new Error('检查失败 ' + command);
       }
     }
+    return { path: repo.path, commit, remote: gitTarget(source, repo) };
   } finally {
     await fs.rm(temp, { recursive: true, force: true, maxRetries: 3 });
   }
@@ -153,6 +155,7 @@ export async function validate(id) {
     const { developmentBranch: branch } = a;
     const checks = [];
     const evidence = [];
+    const sources = [];
     let summary;
     try {
       const valid = a.plan ? branch === branchFor(a.plan, a.workitemId) : new RegExp('^bugfix/[a-z]+-' + id + '$').test(branch);
@@ -160,13 +163,13 @@ export async function validate(id) {
         throw new Error('开发分支不符合缺陷编号');
       }
       for (const job of await plan(a)) {
-        await verify(job, branch, checks, evidence);
+        sources.push(await verify(job, branch, checks, evidence));
       }
     } catch (error) {
       summary = error.message.replace(/(https?:\/\/)[^/\s]+@/g, '$1***@').slice(-2000);
     }
     const passed = !summary && checks.length > 0 && checks.every(c => c.status === 'passed');
-    return await saveValidation(id, a, { branch, passed, checks, evidence,
+    return await saveValidation(id, a, { branch, passed, checks, evidence, sources,
       summary: summary || '自动检查通过 ' + checks.length + ' 项' });
   } finally {
     await lock.close();

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { pendingPulls, registerPulls } from './pull-requests.js';
 import { imagePath, readImage, sourceMarkdown } from './bug-source.js';
 import { issueSchema, latestExecution, needsRecovery, reportIssue } from './workitem-health.js';
 import { branchFor, checkPlan, planSchema, planSummary, writeDeliveryFiles } from './delivery-plan.js';
@@ -19,7 +20,9 @@ import { notifyMarkdown } from './dingtalk.js';
 const server = new McpServer({ name: 'autonpms', version: '0.2.0' });
 const bugId = z.string().regex(/^\d+$/);
 const text = z.string().trim().min(1);
-const candidate = z.object({ path: text, branch: text, repoId: z.number().int().positive().optional(), projects: z.array(text).optional(), titleKeywords: z.array(text).optional() });
+const candidate = z.object({ path: text, branch: text, repoId: z.number().int().positive().optional(),
+  gitMcp: z.union([z.literal(false), z.string().regex(/^[\w-]+$/)]).optional(),
+  projects: z.array(text).optional(), titleKeywords: z.array(text).optional() });
 server.registerTool('set_bug_filters', {
   description: '替换扫描筛选配置。先读取 get_setup_status 的 bugFilters，保留未修改的字段。空对象清除规则。',
   inputSchema: { filters: bugFilters.removeDefault() }
@@ -141,8 +144,11 @@ server.registerTool('finish_inspection', {
     const passed = validations.filter(item => item.status === 'pending-merge-approval').length;
     await manage('finish?' + new URLSearchParams({ runId, ok: completed, passed, total: validations.length }));
   }
-  return result({ runId, ok: completed, validations });
+  const pulls = completed ? pendingPulls((await readState()).bugs, getRepositories()) : [];
+  return result({ runId, ok: completed, validations, pulls });
 });
+
+registerPulls(server, result);
 
 server.registerTool('get_setup_status', {
   description: '查看 autonpms 首次使用配置状态。凭证只返回是否已配置，不返回密钥。',
@@ -212,6 +218,7 @@ function summarize(bug) {
     workspaceId: bug.analysis?.workspaceId,
     issue: bug.analysis?.issue,
     validationNotifiedAt: bug.analysis?.validation?.notifiedAt,
+    pulls: bug.analysis?.validation?.pulls,
     documentPath: bug.analysis?.documentPath,
     lastSeenAt: bug.lastSeenAt
   };

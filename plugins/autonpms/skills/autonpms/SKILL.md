@@ -50,6 +50,14 @@ Claude Code 会话调度：
 
 此阶段已实现缺陷分析、需求文档、钉钉建单确认和 AutoWonder 建单编排。修复、合入和 NPMS 回写需要后续工作流及人工确认。
 
+## 巡检结束后发起合并请求
+
+每轮 finish_inspection 返回后立即逐项处理 pulls。只发起评审，禁止合入、推送或重开已关闭请求。每项独立处理，失败保留待办并说明原因。
+
+1. 用 list_repos 复核 workspaceId、repoId、远端完整路径及 defaultBranch=base。核对本机 path 的 origin 与 host/repo 相符，在该目录执行 git ls-remote --heads origin refs/heads/<head> refs/heads/<base>，确认分支均存在且 head 的 SHA 等于 commit。仓库不一致、无法确认或提交变化时停止该项并提示重新核对或验收。不得输出凭证。
+2. 使用 server 指定的当前会话 MCP。cnb 调用 cnb_list_pulls(repo,state=all,page,per_page=100) 逐页查重，按同仓库 head、base 精确匹配。已有开放请求直接复用，已关闭或已合入时汇报并停止。查询不完整不得创建。
+3. 未命中则调用 cnb_create_pull，仅传 repo、base、head、title、body。超时先重查，禁止盲重试。用 cnb_get_pull(repo,number) 核实实际来源仓库、分支、提交和目标，调用 record_pull_request(id,repoId,repo,head,base,commit,number,url) 回写并汇报链接。其他 server 先读取对应 MCP 工具定义，执行同等查询、创建和复核，工具缺失或权限不足时报告，禁止改用其他账号。
+
 ## 工单巡检
 
 1. 从 list_bugs(includeHistorical=true) 取 workspaceId 和 workitemId。除 workitem-deleted 外逐条调用 AutoWonder get_workitem(id=workitemId, workspaceId)，包括已进入验收的工单。只有平台明确确认删除，或在确认工作空间及访问权限有效后按编号连续两次明确返回工单不存在，才调用 report_workitem_issue(id=缺陷编号, workspaceId, workitemId, kind=DELETED, reason=删除依据)。禁止根据列表缺失、通用 404、无权限、网络超时、执行记录缺失或取消推断删除。删除后停止旧工单处理。如果返回 pending-analysis，本轮立即按第 2 至 5 步重新读取缺陷、分析并按授权通知，必须重新审批。返回 workitem-deleted 时等待下一次扫描命中，禁止沿用旧审批或直接重建。

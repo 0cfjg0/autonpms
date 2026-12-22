@@ -184,6 +184,7 @@ DINGTALK_AT_MOBILES=13800000000,13900000000
 | `confirm_workitem_creation` | 记录真人建单确认并生成 AutoWonder 请求 |
 | `record_workitem_created` | 回写 AutoWonder 工单编号 |
 | `prepare_delivery` | 根据真实工单号生成已审批的开工、验收和 QA 文档 |
+| `record_pull_request` | [验收后通过代码平台 MCP 发起评审](plugins/autonpms/USER_GUIDE.md#巡检发起合并请求)，保存请求编号和链接 |
 | `record_workitem_status` | 识别异常，返回本轮补传或原轮次重试动作，无法恢复时钉钉提醒 |
 | `run_validation` / `save_validation` | 传入 id 执行验收或复验，结果由执行器判定 |
 | `notify_validation` | 发送待确认合入提示 |
