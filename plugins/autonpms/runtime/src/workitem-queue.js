@@ -1,8 +1,23 @@
 import { z } from 'zod';
+import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './config.js';
 import { readState, saveState, withStateLock } from './state-store.js';
 
 const positive = z.number().int().positive();
+
+export async function withDeliveryLock(action, timeout = 300000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    try {
+      return await withStateLock(action);
+    } catch (error) {
+      if (!error.message.startsWith('已有巡检或状态更新') || Date.now() >= deadline) {
+        throw error;
+      }
+      await delay(500);
+    }
+  }
+}
 const binding = { id: z.string().regex(/^\d+$/), workspaceId: positive, workitemId: positive };
 
 function bound(bug) {
@@ -97,7 +112,7 @@ export function registerWorkitemQueue(server, result) {
     inputSchema: { ...binding, branch: z.string().regex(/^(?:fix|bugfix)\/[a-zA-Z0-9._/-]+$/),
       commits: z.array(z.object({ repoId: positive, sha: z.string().regex(/^[a-f0-9]{40}$/) })).min(1),
       evidence: z.string().trim().min(1).max(2000) }
-  }, async input => withStateLock(async () => {
+  }, async input => withDeliveryLock(async () => {
     const state = await readState();
     const bug = requireBound(state, input);
     const a = bug.analysis;

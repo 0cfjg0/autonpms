@@ -10,7 +10,13 @@ test('本地接手、验收失败转修复、关闭去重', async t => {
   Object.assign(process.env, { AUTONPMS_HOME: home, NPMS_ARTIFACT_DIR: home, AUTOWONDER_WORKSPACE_ID: '9',
     NPMS_REPOSITORIES: '[]' });
   const { saveState, readState } = await import('../src/state-store.js');
-  const { registerWorkitemQueue } = await import('../src/workitem-queue.js');
+  const { registerWorkitemQueue, withDeliveryLock } = await import('../src/workitem-queue.js');
+  const lock = path.join(home, 'state.lock');
+  await fs.writeFile(lock, 'test');
+  const waiting = withDeliveryLock(() => 'saved', 3000);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await fs.unlink(lock);
+  assert.equal(await waiting, 'saved');
   const { reportIssue } = await import('../src/workitem-health.js');
   const { validate } = await import('../src/validation.js');
   const tools = {};

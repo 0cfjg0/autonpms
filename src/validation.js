@@ -6,8 +6,8 @@ import { spawn } from 'node:child_process';
 import { config } from './config.js';
 import { validationRepos } from './workspace-repos.js';
 import { branchFor } from './delivery-plan.js';
-import { localDelivery } from './workitem-queue.js';
-import { readState, saveState, withStateLock } from './state-store.js';
+import { localDelivery, withDeliveryLock } from './workitem-queue.js';
+import { readState, saveState } from './state-store.js';
 
 function execute(cwd, argv, timeout = 600000) {
   const env = { CI: 'true', GIT_TERMINAL_PROMPT: '0' };
@@ -211,7 +211,7 @@ export async function validatePending(log = () => {}) {
 }
 
 function saveValidation(id, original, validation) {
-  return withStateLock(async () => {
+  return withDeliveryLock(async () => {
     const state = await readState();
     const analysis = state.bugs[id]?.analysis;
     if (!eligible(analysis) || JSON.stringify(analysis) !== JSON.stringify(original)) {
