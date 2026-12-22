@@ -40,7 +40,11 @@ test('钉钉单聊决策、全部通过、回执去重和插件领取', async t 
         replyScope: { userIds: [id === '7' ? 'other' : 'user'], robotCode: 'bot', workspaceId: 1, agentId: 2 },
         targetWorkspaceId: id === '5' ? 99 : 1, sourceRevision: 'r1',
         targets: id === '6' ? [] : [{ id: 9, name: 'remote', branch: 'develop' }],
-        developmentBranch: 'bugfix/ab-' + id, acceptanceCriteria: ['正常'], uncertainties: [], summary: '排课'
+        plan: { agentId: 2, sdlcId: 11475, branchPattern: 'fix/aw-{workitemId}-{slug}', slug: 'schedule',
+          baselines: [{ repoId: 9, baseCommit: 'a'.repeat(40), existingFix: true, finding: '已有相关修复' }],
+          qa: { applicable: false, source: '测试配置', justification: '只核对现有修复' } },
+        documentPath: path.join(home, id + '.md'),
+        developmentBranch: 'fix/aw-{workitemId}-schedule', acceptanceCriteria: ['正常'], uncertainties: [], summary: '排课'
       } };
   }
   const { imagePath } = await import('../src/bug-source.js');
@@ -93,5 +97,14 @@ test('钉钉单聊决策、全部通过、回执去重和插件领取', async t 
   assert.match(workitem.contentMd, /排课原始描述[\s\S]*更新备注/);
   assert.doesNotMatch(workitem.contentMd, /demo|main/);
   assert.ok((await claim()).isError);
+  const args = { id: '2', workitemId: 11962, workspaceId: 1, agentId: 2, sdlcId: 11475 };
+  assert.ok((await call('prepare_delivery', { ...args, agentId: 3 })).isError);
+  const pack = JSON.parse((await call('prepare_delivery', args)).content[0].text);
+  assert.equal(pack.branch, 'fix/aw-11962-schedule');
+  assert.ok(pack.contentMd.includes(pack.branch));
+  assert.deepEqual(pack.files.map(f => f.filename), ['implementation-plan.md', 'acceptance.md', 'qa-config.md']);
+  assert.match(await fs.readFile(pack.files[0].sourcePath, 'utf8'), /已有相关修复，优先验收/);
+  assert.ok((await call('prepare_delivery', { ...args, workitemId: 11963 })).isError);
+  assert.ok(!(await call('record_workitem_created', { ...args, assignedAgentId: 2 })).isError);
   await call('finish_inspection', { runId: run.runId, ok: true });
 });

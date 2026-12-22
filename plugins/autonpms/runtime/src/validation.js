@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { config } from './config.js';
 import { validationRepos } from './workspace-repos.js';
+import { branchFor } from './delivery-plan.js';
 import { readState, saveState, withStateLock } from './state-store.js';
 
 function execute(cwd, argv, timeout = 600000) {
@@ -154,7 +155,8 @@ export async function validate(id) {
     const evidence = [];
     let summary;
     try {
-      if (!new RegExp('^bugfix/[a-z]+-' + id + '$').test(branch)) {
+      const valid = a.plan ? branch === branchFor(a.plan, a.workitemId) : new RegExp('^bugfix/[a-z]+-' + id + '$').test(branch);
+      if (!valid) {
         throw new Error('开发分支不符合缺陷编号');
       }
       for (const job of await plan(a)) {

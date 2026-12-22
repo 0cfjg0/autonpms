@@ -32,13 +32,21 @@ test('工单删除、原轮次恢复、故障提醒及去重', async t => {
       { dispatchId: 7, status: 'FAILED', retryable: true, resumeMode: null },
       { dispatchId: 8, status: 'FAILED', retryable: true, resumeMode: 'COMMENT_INTERACTION' }
     ] } };
-  const record = statusCategory => call('record_workitem_status', { id: '42', statusCategory });
+  const record = statusCategory => call('record_workitem_status', {
+    id: '42', workitemId: 12, workspaceId: 9, statusCategory, health: 'NORMAL'
+  });
   await saveState({ bugs: { 42: { id: '42', analysis: { workitemId: 12, workspaceId: 9,
     status: 'workitem-in-progress', delivery: { statusCategory: 'IN_PROGRESS' } } } } });
   await assert.rejects(reportIssue({ ...issue, workspaceId: 10 }), /不符/);
   await assert.rejects(reportIssue({ ...issue, recovery: { closed: true } }), /开放/);
-  const retry = await call('report_workitem_issue', issue);
+  const automatic = () => call('record_workitem_status', issue);
+  assert.ok((await call('record_workitem_status', { ...issue, manualPause: true })).skipped);
+  const retry = await automatic();
   assert.deepEqual(retry.action, { workitemId: 12, workspaceId: 9, action: 'retry', dispatchId: 7 });
+  assert.equal((await automatic()).action, undefined);
+  const queued = await call('record_workitem_status', { ...issue, recovery: { closed: false,
+    executions: [{ dispatchId: 9, status: 'QUEUED', resumeMode: 'RECOVERY' }] } });
+  assert.equal(queued.status, 'workitem-recovering');
   assert.equal((await record('IN_PROGRESS')).status, 'workitem-in-progress');
   assert.ok((await readState()).bugs[42].analysis.lastIssue.resolvedAt);
 
@@ -60,6 +68,27 @@ test('工单删除、原轮次恢复、故障提醒及去重', async t => {
   const blocked = await reportIssue({ ...issue, recovery: { closed: false, executions: [] } }, notify);
   assert.equal(blocked.status, 'workitem-abnormal');
   assert.equal(sends, 3);
+  await record('IN_PROGRESS');
+  const state = await readState();
+  Object.assign(state.bugs[42].analysis, {
+    approval: { approved: true, at: new Date().toISOString() }, assignedAgentId: 2, targetWorkspaceId: 9,
+    targets: [{ id: 5, name: 'remote', branch: 'develop' }], developmentBranch: 'fix/aw-12-schedule',
+    acceptanceCriteria: ['正常'], summary: '排课',
+    plan: { sdlcId: 11475, agentId: 2, branchPattern: 'fix/aw-{workitemId}-{slug}', slug: 'schedule',
+      baselines: [{ repoId: 5, baseCommit: 'b'.repeat(40), existingFix: false, finding: '未修复' }],
+      qa: { applicable: false, source: '测试', justification: '本地验收' } }
+  });
+  await saveState(state);
+  const pending = { ...issue, statusCategory: 'PENDING_DECISION', sdlcId: 11475,
+    recovery: { closed: false, executions: [{ dispatchId: 7, status: 'SUCCEEDED', resumeMode: null, retryable: false }] },
+    documents: [{ name: 'acceptance.md' }, { name: 'qa-config.md' }] };
+  const supplement = await reportIssue(pending, notify);
+  assert.deepEqual(supplement.upload.files.map(f => f.filename), ['implementation-plan.md']);
+  assert.equal(sends, 3);
+  pending.documents.push({ name: 'implementation-plan.md' });
+  assert.equal((await reportIssue(pending, notify)).status, 'workitem-decision');
+  assert.equal((await reportIssue({ ...pending, recovery: issue.recovery }, notify)).action, undefined);
+  assert.equal(sends, 4);
   await record('DONE');
   const deleted = await call('report_workitem_issue', { id: '42', workitemId: 12, workspaceId: 9,
     kind: 'DELETED', reason: '平台确认已删除' });

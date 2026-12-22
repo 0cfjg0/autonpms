@@ -1,5 +1,6 @@
 const $ = selector => document.querySelector(selector);
 const stages = {
+  'pending-plan': '待补充计划', 'workitem-decision': '待人工决策',
   'pending-analysis': '待分析', 'pending-notification': '待通知', 'awaiting-create-approval': '待确认建单',
   'create-approved': '待建单', 'create-rejected': '已拒绝', 'workitem-created': '已建单',
   'workitem-in-progress': '交付中', 'workitem-canceled': '已取消', 'pending-validation': '待验收',
@@ -68,7 +69,7 @@ function show(bug) {
   $('#detail').textContent = [bug.issue?.reason, bug.issue?.notificationError,
     bug.issue?.notifiedAt && '已发送钉钉异常提醒', bug.feedback && '本次打回问题：' + bug.feedback, bug.summary,
     ...(bug.reproductionSteps || []).map((step, i) => (i + 1) + '. ' + step),
-    bug.branch, bug.validation, bug.report, ...(bug.repositories || []).map(r => (r.name || r.path) + ' · ' + r.branch),
+    bug.branch, ...(bug.plan || []), bug.validation, bug.report, ...(bug.repositories || []).map(r => (r.name || r.path) + ' · ' + r.branch),
     ...(bug.criteria || []), ...(bug.uncertainties || [])].filter(Boolean).join('\n\n') || '暂无分析记录';
   for (const button of document.querySelectorAll('dialog [data-action]')) {
     button.hidden = bug.stage !== 'awaiting-create-approval';

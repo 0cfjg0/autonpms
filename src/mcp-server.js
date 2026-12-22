@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { imagePath, readImage, sourceMarkdown } from './bug-source.js';
-import { issueSchema, reportIssue } from './workitem-health.js';
+import { issueSchema, latestExecution, needsRecovery, reportIssue } from './workitem-health.js';
+import { branchFor, checkPlan, planSchema, planSummary, writeDeliveryFiles } from './delivery-plan.js';
 import { bugFilters, readFilters, saveFilters } from './bug-filters.js';
 import { validate, validatePending, validationCommands } from './validation.js';
 import { decide, canDispatch, matchingRepositories } from './approval.js';
@@ -99,7 +100,8 @@ server.registerTool('begin_inspection', {
 }, async () => {
   const runId = randomUUID();
   refreshConfig();
-  const approvedIds = Object.values((await readState()).bugs).filter(canDispatch).map(bug => bug.id);
+  const bugs = Object.values((await readState()).bugs);
+  const approvedIds = bugs.filter(canDispatch).map(bug => bug.id);
   const status = await manage('begin?runId=' + runId);
   clearInterval(activeRun?.timer);
   const timer = setInterval(() => {
@@ -111,7 +113,10 @@ server.registerTool('begin_inspection', {
   }, 30000);
   timer.unref();
   activeRun = { runId, timer };
-  return result({ runId, address: status.address, approvedIds });
+  const tracked = bugs
+    .filter(bug => bug.analysis?.workitemId && !['workitem-deleted', 'workitem-canceled'].includes(bug.analysis.status))
+    .map(summarize);
+  return result({ runId, address: status.address, approvedIds, tracked });
 });
 
 server.registerTool('finish_inspection', {
@@ -265,6 +270,7 @@ server.registerTool('save_analysis', {
     reproductionSteps: z.array(text).default([]).describe('仅列出已知操作，未提供时留空'),
     workspace,
     repoIds: z.array(z.number().int().positive()).min(1),
+    plan: planSchema.optional().describe('基于数字员工在线工作流的开工计划。资料不足仅保存草稿，禁止伪造 QA 确认。'),
     replaceTargets: z.boolean().default(false).describe('经用户要求重新指定仓库，废止原审批并重新通知'),
     acceptanceCriteria: z.array(text).min(1).describe('用户可观察的预期结果，信息不足时注明待确认'),
     testCommands: z.array(text),
@@ -275,7 +281,7 @@ server.registerTool('save_analysis', {
   refreshConfig();
   const state = await readState();
   const bug = getBug(state, id);
-  const developmentBranch = getDevelopmentBranch(id);
+  const developmentBranch = analysis.plan ? branchFor(analysis.plan) : '待确认';
   if (bug.currentlyAssignedOpen !== true || !bug.detail) {
     throw new Error('请先巡检并确认该缺陷仍为未解决状态。');
   }
@@ -286,17 +292,21 @@ server.registerTool('save_analysis', {
   if (source.latestFeedback && !analysis.feedbackSummary) {
     throw new Error('存在测试打回记录，请结合最新反馈和图片说明本次问题。');
   }
-  if (bug.analysis?.workitemId || bug.analysis?.claimedAt ||
+  if (bug.analysis?.workitemId || bug.analysis?.preparedId || bug.analysis?.claimedAt ||
       (!replaceTargets && ['awaiting-create-approval', 'create-approved'].includes(bug.analysis?.status))) {
     throw new Error('该缺陷已进入审批或交付流程，禁止覆盖。');
   }
   analysis.targets = selectTargets(workspace, repoIds);
+  if (analysis.plan) {
+    checkPlan(analysis.plan, analysis.targets, config.autoWonderAgentId);
+  }
   analysis.targetWorkspaceId = workspace.workspaceId;
   const documentPath = path.join(config.artifactDir, 'analysis', `${id}.md`);
   await fs.mkdir(path.dirname(documentPath), { recursive: true });
   const markdown = workitemContent(bug, { ...analysis, developmentBranch });
   await fs.writeFile(documentPath, `${markdown}\n`, 'utf8');
-  bug.analysis = { ...analysis, developmentBranch, documentPath, status: 'pending-notification', updatedAt: new Date().toISOString() };
+  const status = analysis.plan ? 'pending-notification' : 'pending-plan';
+  bug.analysis = { ...analysis, developmentBranch, documentPath, status, updatedAt: new Date().toISOString() };
   await saveState(state);
   return result({ id, documentPath, status: bug.analysis.status });
 }));
@@ -308,6 +318,7 @@ function defectDescription(analysis, heading) {
     ...(analysis.feedbackSummary ? [heading + ' 本次打回问题', analysis.feedbackSummary] : []),
     heading + ' 复现步骤', ...(steps.length ? steps.map((step, i) => `${i + 1}. ${step}`) : ['原缺陷未提供，待确认']),
     heading + ' 预期结果', ...analysis.acceptanceCriteria.map(item => '- ' + item),
+    ...(analysis.plan ? [heading + ' 开工确认', ...planSummary(analysis.plan, analysis.targets)] : []),
     ...(analysis.uncertainties.length ? [heading + ' 待确认事项', ...analysis.uncertainties.map(item => '- ' + item)] : []),
     heading + ' 仓库及目标分支（工作空间 ' + analysis.targetWorkspaceId + '）',
     ...analysis.targets.map(repo => `- ${repo.name} (#${repo.id}) · ${repo.branch}`)
@@ -364,6 +375,10 @@ async function approvedRequest(bug, snapshot) {
   refreshConfig();
   verifyTargets(bug, snapshot);
   const { id, analysis } = bug;
+  if (!analysis?.plan) {
+    throw new Error('旧审批缺少开工计划，请重新整理并审批');
+  }
+  checkPlan(analysis.plan, analysis.targets, config.autoWonderAgentId);
   if (analysis?.status !== 'create-approved' || !analysis.approval?.approved ||
       !analysis.notification?.sent || analysis.workitemId) {
     throw new Error('没有待执行的建单审批');
@@ -389,6 +404,7 @@ async function approvedRequest(bug, snapshot) {
     id,
     approved: true,
     status: analysis.status,
+    preparedId: analysis.preparedId || null,
     workitem: {
       workspaceId: config.autoWonderWorkspaceId || null,
       workType: 'BUG',
@@ -404,6 +420,31 @@ async function approvedRequest(bug, snapshot) {
   });
 }
 
+server.registerTool('prepare_delivery', {
+  description: '创建未分配工单后，根据已审批的计划和实际工单号生成待上传的开工、验收和 QA 文件。',
+  inputSchema: { id: bugId, workspaceId: z.number().int().positive(), workitemId: z.number().int().positive(),
+    sdlcId: z.number().int().positive(), agentId: z.number().int().positive() }
+}, async ({ id, workspaceId, workitemId, sdlcId, agentId }) => withStateLock(async () => {
+  refreshConfig();
+  const state = await readState();
+  const bug = getBug(state, id);
+  const a = bug.analysis;
+  if (a?.status !== 'create-approved' || !a.plan || !currentTargets(bug) ||
+      workspaceId !== a.targetWorkspaceId || agentId !== config.autoWonderAgentId ||
+      a.plan.agentId !== agentId || a.plan.sdlcId !== sdlcId ||
+      (a.preparedId && a.preparedId !== workitemId)) {
+    throw new Error('缺少已确认的计划，或工单、流程、数字员工已变化，禁止分配');
+  }
+  const pack = await writeDeliveryFiles(bug, workitemId);
+  a.preparedId = workitemId;
+  a.claimedAt ||= new Date().toISOString();
+  a.developmentBranch = pack.branch;
+  const contentMd = workitemContent(bug, a);
+  await fs.writeFile(a.documentPath, contentMd + '\n', 'utf8');
+  await saveState(state);
+  return result({ ...pack, contentMd, requirements: a.documentPath, workitemId });
+}));
+
 server.registerTool('record_workitem_created', {
   description: 'AutoWonder 创建成功并上传文档后，回写工单编号和执行状态。',
   inputSchema: { id: bugId, workitemId: z.number().int().positive(), workspaceId: z.number().int().positive(), workitemUrl: z.string().url().optional(), assignedAgentId: z.number().int().positive().optional() },
@@ -417,6 +458,9 @@ server.registerTool('record_workitem_created', {
   }
   if (analysis.targetWorkspaceId !== workspaceId) {
     throw new Error('建单工作空间与审批记录不符');
+  }
+  if (analysis.plan && (analysis.preparedId !== workitemId || analysis.plan.agentId !== assignedAgentId)) {
+    throw new Error('工单尚未准备交付文件或数字员工与审批不符');
   }
   analysis.workitemId = workitemId;
   analysis.workspaceId = workspaceId;
@@ -435,54 +479,89 @@ server.registerTool('report_workitem_issue', {
 }, async input => result(await reportIssue(input, notifyMarkdown, activeRun?.scannedIds)));
 
 server.registerTool('record_workitem_status', {
-  description: '保存宿主 Agent 从 AutoWonder 查询到的工单交付状态和进度摘要。',
+  description: '每轮提交真实工单状态和恢复信息。异常时执行返回的 upload 补传或 action 原轮次重试并复查，无法恢复时发送提醒。',
   inputSchema: {
     id: bugId,
+    workspaceId: issueSchema.workspaceId.optional(),
+    workitemId: issueSchema.workitemId.optional(),
+    recovery: issueSchema.recovery,
+    documents: issueSchema.documents,
+    sdlcId: issueSchema.sdlcId,
+    manualPause: issueSchema.manualPause,
+    health: z.string().nullish(),
+    healthReason: z.string().nullish(),
     statusCategory: z.enum(['NEW', 'IN_PROGRESS', 'PENDING_DECISION', 'DONE', 'CANCELED']),
     statusName: text.optional(),
     summary: text.optional(),
     deliveryUpdatedAt: z.string().datetime().optional()
   },
   annotations: { destructiveHint: false, openWorldHint: true }
-}, async ({ id, statusCategory, statusName, summary, deliveryUpdatedAt }) => withStateLock(async () => {
-  const state = await readState();
-  const bug = getBug(state, id);
-  if (!bug.analysis?.workitemId) {
-    throw new Error('该缺陷尚未关联 AutoWonder 工单。');
+}, async input => {
+  if (needsRecovery(input)) {
+    if (!input.workspaceId || !input.workitemId) {
+      throw new Error('异常巡检必须提供工作空间和工单编号');
+    }
+    const reason = (input.healthReason || input.summary || input.health || latestExecution(input.recovery)?.status || '工单等待人工确认').slice(0, 500);
+    return result(await reportIssue({ ...input, kind: 'ABNORMAL', reason }));
   }
-  if (bug.analysis.status === 'workitem-deleted') {
-    throw new Error('工单已删除，忽略后续状态更新');
-  }
-  const previous = bug.analysis.delivery;
-  if (!bug.analysis.issue && previous?.statusCategory === statusCategory &&
-      (!deliveryUpdatedAt || Date.parse(deliveryUpdatedAt) <= Date.parse(previous.updatedAt))) {
-    return result({ id, status: bug.analysis.status, delivery: previous });
-  }
-  if (previous && deliveryUpdatedAt && Date.parse(deliveryUpdatedAt) < Date.parse(previous.updatedAt) &&
-      !(bug.analysis.issue && previous.statusCategory === statusCategory)) {
-    throw new Error('交付状态已过期');
-  }
-  if (bug.analysis.issue) {
-    bug.analysis.lastIssue = { ...bug.analysis.issue, resolvedAt: new Date().toISOString() };
-    delete bug.analysis.issue;
-  }
-  bug.analysis.delivery = {
-    statusCategory,
-    statusName: statusName || null,
-    summary: summary || '',
-    updatedAt: deliveryUpdatedAt || new Date().toISOString()
-  };
-  if (statusCategory === 'CANCELED') {
-    bug.analysis.status = 'workitem-canceled';
-  } else if (statusCategory === 'DONE') {
-    bug.analysis.status = 'pending-validation';
-  } else {
-    bug.analysis.status = 'workitem-in-progress';
-  }
-  delete bug.analysis.validation;
-  await saveState(state);
-  return result({ id, workitemId: bug.analysis.workitemId, status: bug.analysis.status, delivery: bug.analysis.delivery });
-}));
+  return recordNormalStatus(input);
+});
+
+async function recordNormalStatus({ id, statusCategory, statusName, summary, deliveryUpdatedAt, workitemId, workspaceId, manualPause, recovery, health }) {
+  return withStateLock(async () => {
+    const state = await readState();
+    const bug = getBug(state, id);
+    if (!bug.analysis?.workitemId) {
+      throw new Error('该缺陷尚未关联 AutoWonder 工单。');
+    }
+    if (bug.analysis.status === 'workitem-deleted') {
+      throw new Error('工单已删除，忽略后续状态更新');
+    }
+    if ((workitemId && workitemId !== bug.analysis.workitemId) || (workspaceId && workspaceId !== bug.analysis.workspaceId)) {
+      throw new Error('工单或工作空间与本地记录不符');
+    }
+    if ((manualPause || recovery?.closed) && !['DONE', 'CANCELED'].includes(statusCategory)) {
+      return result({ id, status: bug.analysis.status, skipped: '暂停或关闭，未执行恢复' });
+    }
+    if (bug.analysis.issue && !['DONE', 'CANCELED'].includes(statusCategory)) {
+      const execution = latestExecution(recovery);
+      const confirmed = execution ? ['RUNNING', 'SUCCEEDED'].includes(execution.status.toUpperCase()) :
+        ['NORMAL', 'HEALTHY'].includes(health?.toUpperCase());
+      if (!confirmed || !workitemId || !workspaceId) {
+        return result({ id, status: bug.analysis.status, skipped: '等待确认恢复结果' });
+      }
+    }
+    const previous = bug.analysis.delivery;
+    if (!bug.analysis.issue && previous?.statusCategory === statusCategory &&
+        (!deliveryUpdatedAt || Date.parse(deliveryUpdatedAt) <= Date.parse(previous.updatedAt))) {
+      return result({ id, status: bug.analysis.status, delivery: previous });
+    }
+    if (previous && deliveryUpdatedAt && Date.parse(deliveryUpdatedAt) < Date.parse(previous.updatedAt) &&
+        !(bug.analysis.issue && previous.statusCategory === statusCategory)) {
+      throw new Error('交付状态已过期');
+    }
+    if (bug.analysis.issue) {
+      bug.analysis.lastIssue = { ...bug.analysis.issue, resolvedAt: new Date().toISOString() };
+      delete bug.analysis.issue;
+    }
+    bug.analysis.delivery = {
+      statusCategory,
+      statusName: statusName || null,
+      summary: summary || '',
+      updatedAt: deliveryUpdatedAt || new Date().toISOString()
+    };
+    if (statusCategory === 'CANCELED') {
+      bug.analysis.status = 'workitem-canceled';
+    } else if (statusCategory === 'DONE') {
+      bug.analysis.status = 'pending-validation';
+    } else {
+      bug.analysis.status = 'workitem-in-progress';
+    }
+    delete bug.analysis.validation;
+    await saveState(state);
+    return result({ id, workitemId: bug.analysis.workitemId, status: bug.analysis.status, delivery: bug.analysis.delivery });
+  });
+}
 
 for (const name of ['run_validation', 'save_validation']) {
   server.registerTool(name, {
@@ -560,7 +639,7 @@ server.registerTool('notify_analysis', {
       ...defectDescription(analysis, '####'),
       `开发分支：${analysis.developmentBranch || getDevelopmentBranch(id)}`,
       `缺陷文档：${analysis.documentPath}`,
-      '请核对缺陷描述、仓库和分支，确认是否建单。',
+      '请核对缺陷描述、开发起点、分支规则、基线检查、验收范围和 QA 条件。批准建单即确认以上内容。',
       ...(replies ? [`单聊回复「建单 ${id}」或「拒绝建单 ${id}」。回复「全部通过」批准你收到的全部待建单缺陷。`] : [])
     ].join('\n\n')
   };

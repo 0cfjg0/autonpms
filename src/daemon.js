@@ -1,4 +1,5 @@
 import { NpmsSession } from './npms-session.js';
+import { planSummary } from './delivery-plan.js';
 import { replyListener } from './dingtalk-stream.js';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -175,7 +176,8 @@ export function startServer() {
         counts[stage] = (counts[stage] || 0) + 1;
         return { id: bug.id, title: bug.title, stage, branch: a?.developmentBranch, workitem: a?.workitemId,
           summary: a?.summary, feedback: a?.feedbackSummary, issue: a?.issue, reproductionSteps: a?.reproductionSteps, repositories: a?.targets ?? a?.repositories, criteria: a?.acceptanceCriteria, uncertainties: a?.uncertainties,
-          validation: a?.validation?.summary, report: a?.validation?.documentPath };
+          validation: a?.validation?.summary, report: a?.validation?.documentPath,
+          plan: a?.plan ? planSummary(a.plan, a.targets) : [] };
       });
       let filters;
       try {

@@ -183,15 +183,18 @@ DINGTALK_AT_MOBILES=13800000000,13900000000
 | `notify_analysis` | 发送钉钉建单确认提示 |
 | `confirm_workitem_creation` | 记录真人建单确认并生成 AutoWonder 请求 |
 | `record_workitem_created` | 回写 AutoWonder 工单编号 |
-| `record_workitem_status` | 保存 AutoWonder 交付状态 |
+| `prepare_delivery` | 根据真实工单号生成已审批的开工、验收和 QA 文档 |
+| `record_workitem_status` | 识别异常，返回本轮补传或原轮次重试动作，无法恢复时钉钉提醒 |
 | `run_validation` / `save_validation` | 传入 id 执行验收或复验，结果由执行器判定 |
 | `notify_validation` | 发送待确认合入提示 |
 
 缺陷分析保存到 `artifacts/npms/analysis/<缺陷编号>.md`。状态依次为 `pending-analysis`、`pending-notification`、`awaiting-create-approval`、`create-approved`、`workitem-created`、`workitem-in-progress`、`pending-validation` 和 `pending-merge-approval`，拒绝建单、交付取消或验收失败时分别为 `create-rejected`、`workitem-canceled` 和 `validation-failed`。多个缺陷可以同时等待人工确认。巡检或状态更新异常退出后，如果 `state.lock` 仍然存在，在确认其中记录的进程已退出后可以移除该文件。
 
-`confirm_workitem_creation` 只有在钉钉通知返回 `sent=true` 且状态为 `awaiting-create-approval` 时才允许通过。通知发送失败时禁止创建工单，必须保留待重试状态。返回的工单请求应交给 AutoWonder MCP 执行。创建工单时先上传需求文档，再分配数字员工，最后调用 `record_workitem_created`。Git 合入及 NPMS 回写仍待接入。
+`confirm_workitem_creation` 只有在钉钉通知返回 `sent=true` 且状态为 `awaiting-create-approval` 时才允许通过。通知发送失败时禁止创建工单，必须保留待重试状态。返回的工单请求应交给 AutoWonder MCP 执行。创建工单时先调用 `prepare_delivery`，更新工单正文并上传需求、原图和三份交付文档，复核后分配数字员工，最后调用 `record_workitem_created`。Git 合入及 NPMS 回写仍待接入。
 
-每条缺陷都必须使用开发分支 `bugfix/{用户姓名拼音首字母}-{bug号}`，姓名首字母统一使用小写。该分支名会自动写入需求文档和 AutoWonder 工单正文。AutoWonder 工单上传文档后必须分配配置的数字员工，分配成功才算启动交付。
+开发分支遵循数字员工在线流程，例如 `fix/aw-{workitemId}-{slug}`，建单后使用实际 AutoWonder 工单号。旧工单验收沿用原分支。起点、基线提交、验收范围或 QA 条件缺失时，保存为 `pending-plan`，补齐后再审批。
+
+每轮巡检由当前宿主会话优先检查已关联工单，按已审批计划补传缺失文件，并对允许重试的正式失败执行自动重试一次。详见[工单异常处理](plugins/autonpms/USER_GUIDE.md#工单异常处理)。
 
 ## 自动验收
 
