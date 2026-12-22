@@ -1,5 +1,6 @@
 import { readState, saveState, withStateLock } from './state-store.js';
 import { config } from './config.js';
+import { approveMerges } from './merge.js';
 import { currentTargets, verifyTargets } from './workspace-repos.js';
 
 function applyDecision(analysis, approved, comment, audit = {}) {
@@ -56,15 +57,22 @@ export async function decideFromDingTalk(message) {
   const text = String(message.text?.content || '').trim();
   const single = text.match(/^(建单|通过|拒绝建单|拒绝)\s*#?(\d+)$/);
   const all = text === '全部通过';
-  if (!all && !single) {
+  const merge = text === '全部合并' || /^合并\s*(?:MR|#|!|\d)/i.test(text);
+  if (!merge && !all && !single) {
     return null;
   }
-  const approved = all || ['通过', '建单'].includes(single[1]);
+  const approved = all || ['通过', '建单'].includes(single?.[1]);
   return withStateLock(async () => {
     const state = await readState();
     const receipts = state.dingTalkReceipts || [];
     if (receipts.includes(message.msgId)) {
       return null;
+    }
+    if (merge) {
+      const decision = approveMerges(state, message, text);
+      state.dingTalkReceipts = [...receipts, message.msgId].slice(-1000);
+      await saveState(state);
+      return decision;
     }
     const ids = [];
     for (const bug of Object.values(state.bugs)) {

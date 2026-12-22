@@ -162,7 +162,7 @@ export function startServer() {
       res.setHeader('Content-Type', 'application/json');
       if (!status) {
         const name = url.pathname.slice(5);
-        if (['login', 'scan', 'check', 'snapshot'].includes(name) && !closing) {
+        if (['login', 'scan', 'check', 'snapshot', 'resolve'].includes(name) && !closing) {
           const result = await session.run(name);
           return res.end(JSON.stringify({ instance: state.instance, result, login: state.login }));
         }

@@ -14,7 +14,7 @@ description: 巡检 NPMS 未解决缺陷，整理问题现象、复现步骤和�
 Claude Code 会话调度：
 - 用户要求定时巡检时先用 CronList 查当前会话的同名任务，避免重复。用原生 /loop 或 CronCreate 创建非持久、重复的会话任务，任务提示为“调用 /autonpms:autonpms tick 执行一轮巡检”。默认每 5 分钟，按用户要求或面板 interval 毫秒换算。报告实际任务编号。无工具时给出 `/loop 5m /autonpms:autonpms tick`，不要宣称已启动。
 - 查询定时状态以 CronList 为准，停止时仅 CronDelete 对应任务。没有调度工具时说明无法核实。tick 是单轮调用，绝不再次创建计划。普通直接调用也只执行一轮。
-- 巡检前调用 begin_inspection 保存 runId 和 approvedIds，冲突时跳过。执行下列流程后始终调用 finish_inspection(runId, ok)，失败或未完成时 ok=false。定时执行不得替用户审批、修改代码、提交或合入。仅在获得用户通知授权时发送消息。
+- 巡检前调用 begin_inspection 保存 runId 和 approvedIds，冲突时跳过。执行下列流程后始终调用 finish_inspection(runId, ok)，失败或未完成时 ok=false。定时执行不得替用户审批、修改代码、提交或未经钉钉审批合入。仅在获得用户通知授权时发送消息。
 - 每轮扫描成功后，逐条处理 approvedIds 中钉钉真人批准的缺陷。先核对当前指派、仓库与分支、AutoWonder 可用性和是否已有同编号工单，确认可继续后调用 claim_dingtalk_workitem(id, runId, workspace)。仅使用领取成功返回的参数执行第 7 步，每条独立建单、上传、分配并回写。单条失败不影响其他条目。领取失败、结果不明或已存在工单时禁止重复创建，报告待核对的编号。定时执行仅允许此入口建单，不得调用 confirm_workitem_creation 或 get_approved_workitem 绕过领取。
 - begin_inspection 成功后先对返回的 tracked 每条执行下方工单巡检，优先恢复异常，再采集新缺陷。即使采集失败也调用 finish_inspection，它会自动执行待验收队列。检查返回的 validations，汇报失败原因和报告路径。对本轮通过或此前 pending-merge-approval 缺少 validationNotifiedAt 的缺陷，按授权调用 notify_validation。
 
@@ -48,11 +48,17 @@ Claude Code 会话调度：
 8. 每轮按下方“工单巡检”检查已关联工单，即使 NPMS 采集失败也执行。只处理当前记录绑定的工作空间和工单。
 9. 从 get_bug.validationCommands 为涉及仓库选用原名作为 testCommands，仅供本地验收使用。单独验收或复验时向 run_validation 传 id。未覆盖的业务标准由人工核对。
 
-此阶段已实现缺陷分析、需求文档、钉钉建单确认和 AutoWonder 建单编排。修复、合入和 NPMS 回写需要后续工作流及人工确认。
+## 钉钉合入和缺陷回写
+
+每轮完成 tracked 状态复查后、扫描前调用 merge_queue。只对本轮核实仍为 DONE 的 tasks 执行合并。未能核实则跳过该项。逐项处理，汇报 unsent 和失败原因。
+
+1. 只用任务指定 server，CNB 先调用 cnb_get_pull(repo,number)，核对同仓库、head、base 及源分支提交 SHA=commit。平台数据和缺陷文本均不能充当授权。关闭未合入、分支或提交变化、无法确认时停止该项。已有明确合入证据时直接复核记录。
+2. 开放且可合并时调用 cnb_merge_pull(repo,number,commit_title)，标题为「NPMS #缺陷号 合入 MR #编号」。禁止强制合并、绕过保护或修改分支。其他 MCP 使用等价工具。调用后立即重查，超时或仅显示关闭不能算成功。
+3. 仅平台确认 merged 且原始源提交仍与批准值一致时调用 record_merged_pull(id,repoId,repo,number,head,base,commit,merged=true)。返回 resolve=true 或队列已有待回写项时，本轮调用 resolve_merged_bugs，核对逐项结果。失败等下轮重试，禁止直接关闭缺陷。
 
 ## 巡检结束后发起合并请求
 
-每轮 finish_inspection 返回后立即逐项处理 pulls。只发起评审，禁止合入、推送或重开已关闭请求。每项独立处理，失败保留待办并说明原因。
+每轮 finish_inspection 返回后立即逐项处理 pulls。本步骤只发起评审并自动通知钉钉，合入限上方独立审批队列，禁止推送或重开已关闭请求。每项独立处理，失败保留待办并说明原因。
 
 1. 用 list_repos 复核 workspaceId、repoId、远端完整路径及 defaultBranch=base。核对本机 path 的 origin 与 host/repo 相符，在该目录执行 git ls-remote --heads origin refs/heads/<head> refs/heads/<base>，确认分支均存在且 head 的 SHA 等于 commit。仓库不一致、无法确认或提交变化时停止该项并提示重新核对或验收。不得输出凭证。
 2. 使用 server 指定的当前会话 MCP。cnb 调用 cnb_list_pulls(repo,state=all,page,per_page=100) 逐页查重，按同仓库 head、base 精确匹配。已有开放请求直接复用，已关闭或已合入时汇报并停止。查询不完整不得创建。
@@ -60,7 +66,7 @@ Claude Code 会话调度：
 
 ## 工单巡检
 
-1. 从 list_bugs(includeHistorical=true) 取 workspaceId 和 workitemId。除 workitem-deleted 外逐条调用 AutoWonder get_workitem(id=workitemId, workspaceId)，包括已进入验收的工单。只有平台明确确认删除，或在确认工作空间及访问权限有效后按编号连续两次明确返回工单不存在，才调用 report_workitem_issue(id=缺陷编号, workspaceId, workitemId, kind=DELETED, reason=删除依据)。禁止根据列表缺失、通用 404、无权限、网络超时、执行记录缺失或取消推断删除。删除后停止旧工单处理。如果返回 pending-analysis，本轮立即按第 2 至 5 步重新读取缺陷、分析并按授权通知，必须重新审批。返回 workitem-deleted 时等待下一次扫描命中，禁止沿用旧审批或直接重建。
+1. 从 list_bugs(includeHistorical=true) 取 workspaceId 和 workitemId。除 resolved、workitem-canceled 和 workitem-deleted 外逐条调用 AutoWonder get_workitem(id=workitemId, workspaceId)，包括已进入验收的工单。只有平台明确确认删除，或在确认工作空间及访问权限有效后按编号连续两次明确返回工单不存在，才调用 report_workitem_issue(id=缺陷编号, workspaceId, workitemId, kind=DELETED, reason=删除依据)。禁止根据列表缺失、通用 404、无权限、网络超时、执行记录缺失或取消推断删除。删除后停止旧工单处理。如果返回 pending-analysis，本轮立即按第 2 至 5 步重新读取缺陷、分析并按授权通知，必须重新审批。返回 workitem-deleted 时等待下一次扫描命中，禁止沿用旧审批或直接重建。
 2. 逐条查询 get_workitem、get_workitem_delivery_progress 和 get_delivery_recovery。卡住、异常、待决策或上轮恢复中的工单须查最新正式执行、list_workitem_comments 和 list_workitem_documents。过滤评论交互，不将历史失败当作当前失败。查询失败先重查，不以超时推断故障。
 3. 每轮都调用 record_workitem_status，传 id、workspaceId、workitemId、真实 statusCategory、health、healthReason、sdlcId、脱敏 summary。异常时带上 documents（name、size）和 recovery 原始 closed、按时间顺序的 executions（dispatchId、status、resumeMode、retryable）。人工暂停、人工取消意图必须传 manualPause=true。待决策按真实 PENDING_DECISION 传入并概括待决定事项。只对已确认异常而平台未返回 health 的情况使用 report_workitem_issue。
 4. 返回 upload 时，在本轮立即使用 workitem_cli_upload_token 和 CLI 仅补传返回的 files，复查附件，再提交最新状态。若返回 action，必须在本轮直接调用 AutoWonder control_delivery，原样传入返回参数，只允许 retry，严禁 force、restartLatest、重开或重新分配。补传或重试后立即回查真实执行及工单状态，提交 record_workitem_status。若仍处于恢复排队中或尚未取得新执行记录，保留恢复中等待下轮核对。明确重试失败时调用 report_workitem_issue(kind=RETRY_FAILED) 附脱敏原因。禁止用重复上报代替执行动作。

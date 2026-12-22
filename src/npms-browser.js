@@ -144,6 +144,61 @@ export class NpmsBrowser {
     return [...bugs.values()];
   }
 
+  async resolveBug({ id, href }) {
+    const origin = new URL(config.npmsUrl).origin;
+    const matches = (url, action) => {
+      const route = new URL(url);
+      return route.origin === origin && route.searchParams.get('m') === 'bug' &&
+        route.searchParams.get('f') === action && route.searchParams.getAll('bugID').join() === id;
+    };
+    if (!matches(href, 'view')) {
+      throw new Error('原缺陷链接不匹配');
+    }
+    const page = await this.context.newPage();
+    try {
+      const read = async () => {
+        await page.goto(href, { waitUntil: 'domcontentloaded' });
+        if (!matches(page.url(), 'view')) {
+          throw new Error('缺陷页面跳转，请检查登录和权限');
+        }
+        const text = await page.locator('body').innerText();
+        return text.match(/(?:Bug\s*状态|缺陷状态)[\t ]+([^\r\n]+)/i)?.[1]?.trim();
+      };
+      const status = await read();
+      if (/^(已解决|解决|resolved)$/i.test(status)) {
+        return;
+      }
+      if (!/^(激活|未解决|active)$/i.test(status)) {
+        throw new Error('原缺陷非激活状态，未修改');
+      }
+      const links = await page.locator('a[href]').evaluateAll(items => items.map(a => a.href));
+      const link = links.find(url => matches(url, 'resolve'));
+      if (!link) {
+        throw new Error('未找到原缺陷解决入口');
+      }
+      await page.goto(link, { waitUntil: 'domcontentloaded' });
+      const form = page.locator('form:has(select[name="resolution"])');
+      const action = await form.evaluate(element => element.action);
+      if (!matches(page.url(), 'resolve') || !matches(action, 'resolve')) {
+        throw new Error('解决表单与原缺陷不匹配');
+      }
+      const choice = form.locator('select[name="resolution"]');
+      const fixed = choice.locator('option[value="fixed"]');
+      if (await fixed.count() !== 1 || !/修复|解决|fixed/i.test(await fixed.innerText())) {
+        throw new Error('无法确认已修复选项');
+      }
+      await choice.selectOption('fixed', { force: true });
+      const response = page.waitForResponse(r => r.request().method() === 'POST' &&
+        matches(r.url(), 'resolve'), { timeout: 10000 }).catch(() => null);
+      await form.locator('button[type="submit"], input[type="submit"], #submit').first().click();
+      if (!(await response) || !/^(已解决|解决|resolved)$/i.test(await read())) {
+        throw new Error('未确认已解决，请检查权限及解决版本等必填项');
+      }
+    } finally {
+      await page.close();
+    }
+  }
+
   async readBugDetail(href) {
     const detailPage = await this.context.newPage();
     try {

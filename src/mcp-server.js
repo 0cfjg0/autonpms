@@ -117,7 +117,7 @@ server.registerTool('begin_inspection', {
   timer.unref();
   activeRun = { runId, timer };
   const tracked = bugs
-    .filter(bug => bug.analysis?.workitemId && !['workitem-deleted', 'workitem-canceled'].includes(bug.analysis.status))
+    .filter(bug => bug.analysis?.workitemId && !['resolved', 'workitem-deleted', 'workitem-canceled'].includes(bug.analysis.status))
     .map(summarize);
   return result({ runId, address: status.address, approvedIds, tracked });
 });
@@ -218,7 +218,9 @@ function summarize(bug) {
     workspaceId: bug.analysis?.workspaceId,
     issue: bug.analysis?.issue,
     validationNotifiedAt: bug.analysis?.validation?.notifiedAt,
-    pulls: bug.analysis?.validation?.pulls,
+    pulls: Object.values(bug.analysis?.validation?.pulls || {}).map(({ repo, number, url, mergedAt }) =>
+      ({ repo, number, url, mergedAt })),
+    resolveError: bug.analysis?.resolveError,
     documentPath: bug.analysis?.documentPath,
     lastSeenAt: bug.lastSeenAt
   };

@@ -2,6 +2,8 @@ import { config, refreshConfig } from './config.js';
 import { NpmsBrowser } from './npms-browser.js';
 import { inspect, scan } from './inspection.js';
 import { notifyMarkdown } from './dingtalk.js';
+import { readyToResolve } from './merge.js';
+import { readState, saveState, withStateLock } from './state-store.js';
 
 export class NpmsSession {
   constructor(report, create = options => new NpmsBrowser(options), notify = notifyMarkdown) {
@@ -88,6 +90,9 @@ export class NpmsSession {
       if (login) {
         return this.status;
       }
+      if (action === 'resolve') {
+        return await resolveMerged(browser);
+      }
       if (action === 'check') {
         return await inspect(browser);
       }
@@ -128,4 +133,31 @@ export class NpmsSession {
       }
     }, 2000);
   }
+}
+
+export async function resolveMerged(browser) {
+  const results = [];
+  for (const { id } of Object.values((await readState()).bugs).filter(readyToResolve)) {
+    await withStateLock(async () => {
+      const state = await readState();
+      const bug = state.bugs[id];
+      if (!bug || !readyToResolve(bug)) {
+        return;
+      }
+      try {
+        await browser.resolveBug(bug);
+        bug.status = '已解决';
+        bug.currentlyAssignedOpen = false;
+        bug.analysis.status = 'resolved';
+        bug.analysis.resolvedAt = new Date().toISOString();
+        delete bug.analysis.resolveError;
+        results.push({ id, status: '已解决' });
+      } catch (error) {
+        bug.analysis.resolveError = error.message.split('\n')[0].slice(0, 180);
+        results.push({ id, error: bug.analysis.resolveError });
+      }
+      await saveState(state);
+    });
+  }
+  return results;
 }

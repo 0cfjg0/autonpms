@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { config } from './config.js';
+import { notifyPull, registerMerge } from './merge.js';
 import { readState, saveState, withStateLock } from './state-store.js';
 import { validationRepos } from './workspace-repos.js';
 
@@ -50,7 +51,8 @@ export function pendingPulls(bugs, candidates) {
   return requests;
 }
 
-export function registerPulls(server, result) {
+export function registerPulls(server, result, send) {
+  registerMerge(server, result);
   server.registerTool('record_pull_request', {
     description: '复核平台返回的合并请求后，按验收提交和目标仓库记录评审编号，禁止自动合并。',
     inputSchema: { id: z.string().regex(/^\d+$/), repoId: z.number().int().positive(),
@@ -67,8 +69,11 @@ export function registerPulls(server, result) {
     }
     const validation = state.bugs[input.id].analysis.validation;
     validation.pulls ||= {};
-    validation.pulls[input.repoId] = { ...input, at: new Date().toISOString() };
+    const pull = { ...input, server: task.server, at: new Date().toISOString() };
+    validation.pulls[input.repoId] = pull;
     await saveState(state);
-    return result(validation.pulls[input.repoId]);
+    await notifyPull(pull, send);
+    await saveState(state);
+    return result({ ...input, notified: Boolean(pull.notice) });
   }));
 }

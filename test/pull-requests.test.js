@@ -27,7 +27,7 @@ test('验收后按工作空间分支发起 CNB 评审并去重', async t => {
   assert.equal(task.head, branch);
   await saveState({ bugs });
   let record;
-  registerPulls({ registerTool(name, schema, handler) { record = handler; } }, value => value);
+  registerPulls({ registerTool(name, schema, handler) { record = handler; } }, value => value, async () => ({ sent: true }));
   const input = { ...task, number: 5, url: 'https://cnb.cool/team/group/demo/-/pulls/5' };
   await assert.rejects(record({ ...input, base: 'main' }), /不一致/);
   await assert.rejects(record({ ...input, repo: 'team/other' }), /不一致/);

@@ -23,7 +23,8 @@ export async function handleReply(frame, ack, log, send = notifyMarkdown) {
     return;
   }
   const { ids, approved, sender } = decision;
-  const title = !ids.length ? '未匹配到可审批的缺陷' : approved ? '已批准，等待插件建单' : '已拒绝建单';
+  const title = decision.merge ? (ids.length ? '已批准合并，等待会话巡检' : '未匹配或编号重复，请使用仓库ID!MR编号') :
+    !ids.length ? '未匹配到可审批的缺陷' : approved ? '已批准，等待插件建单' : '已拒绝建单';
   const text = title + (ids.length ? '（' + ids.length + ' 条）\n\n' + ids.map(id => '#' + id).join('、') : '');
   log('钉钉 ' + text);
   try {

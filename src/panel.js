@@ -5,7 +5,7 @@ const stages = {
   'create-approved': '待建单', 'create-rejected': '已拒绝', 'workitem-created': '已建单',
   'workitem-in-progress': '交付中', 'workitem-canceled': '已取消', 'pending-validation': '待验收',
   'workitem-deleted': '工单已删除', 'workitem-recovering': '恢复中', 'workitem-abnormal': '需人工处理',
-  'validation-failed': '验收失败', 'pending-merge-approval': '待合入', history: '历史记录'
+  'validation-failed': '验收失败', 'pending-merge-approval': '待合入', resolved: '已解决', history: '历史记录'
 };
 const time = value => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '暂无';
 const duration = ms => {

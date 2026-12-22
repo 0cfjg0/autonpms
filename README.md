@@ -19,7 +19,7 @@ autonpms 适合需要同时维护多个代码仓库、在 NPMS 接收缺陷并�
 3. **确认建单**。经授权发送钉钉提醒。通知成功后，开发人员在会话或面板中审核修复范围，决定是否建单。
 4. **分配修复**。批准后，在交互会话中继续建单。插件通过 AutoWonder 创建工单、上传需求文档并分配数字员工，后续巡检跟踪交付进度。
 5. **自动验收**。工单交付状态为 `DONE` 后，插件在临时目录检出开发分支，执行本机授权的测试命令并生成报告。失败时可查看输出，修复后复验。
-6. **人工复核**。检查通过后进入待确认合入状态。开发人员核对未被测试覆盖的业务场景，完成 Git 合入和 NPMS 结果回写。
+6. **钉钉审批合入**。MR 发起后自动通知。单聊回复 `合并 12 15`、`合并 42!12` 或 `全部合并`。下次巡检复核提交并合入，全部仓库合入后将原 NPMS 缺陷改为已解决。
 
 例如，在课程列表页从上学期切换到本学期，列表仍显示上学期的课程。预期列表只显示本学期的课程。
 
@@ -129,7 +129,7 @@ npm run npms:snapshot
 /loop 5m /autonpms:autonpms tick
 ```
 
-在同一会话中要求查看或取消 autonpms 定时任务。以 Claude Code 实际任务列表为准，关闭会话后停止。插件缓存需更新并重载。定时巡检仅为钉钉明确批准且领取成功的缺陷建单，不代替人工审批、提交代码或合入。详见[钉钉回复审批](plugins/autonpms/USER_GUIDE.md#钉钉回复审批)。
+在同一会话中要求查看或取消 autonpms 定时任务。以 Claude Code 实际任务列表为准，关闭会话后停止。插件缓存需更新并重载。定时巡检按钉钉分别批准的范围建单和合入。详见[钉钉回复审批](plugins/autonpms/USER_GUIDE.md#钉钉回复审批)。
 
 ## 本机管理面板
 
@@ -191,7 +191,7 @@ DINGTALK_AT_MOBILES=13800000000,13900000000
 
 缺陷分析保存到 `artifacts/npms/analysis/<缺陷编号>.md`。状态依次为 `pending-analysis`、`pending-notification`、`awaiting-create-approval`、`create-approved`、`workitem-created`、`workitem-in-progress`、`pending-validation` 和 `pending-merge-approval`，拒绝建单、交付取消或验收失败时分别为 `create-rejected`、`workitem-canceled` 和 `validation-failed`。多个缺陷可以同时等待人工确认。巡检或状态更新异常退出后，如果 `state.lock` 仍然存在，在确认其中记录的进程已退出后可以移除该文件。
 
-`confirm_workitem_creation` 只有在钉钉通知返回 `sent=true` 且状态为 `awaiting-create-approval` 时才允许通过。通知发送失败时禁止创建工单，必须保留待重试状态。返回的工单请求应交给 AutoWonder MCP 执行。创建工单时先调用 `prepare_delivery`，更新工单正文并上传需求、原图和三份交付文档，复核后分配数字员工，最后调用 `record_workitem_created`。Git 合入及 NPMS 回写仍待接入。
+`confirm_workitem_creation` 只有在钉钉通知返回 `sent=true` 且状态为 `awaiting-create-approval` 时才允许通过。通知发送失败时禁止创建工单，必须保留待重试状态。返回的工单请求应交给 AutoWonder MCP 执行。创建工单时先调用 `prepare_delivery`，更新工单正文并上传需求、原图和三份交付文档，复核后分配数字员工，最后调用 `record_workitem_created`。
 
 开发分支遵循数字员工在线流程，例如 `fix/aw-{workitemId}-{slug}`，建单后使用实际 AutoWonder 工单号。旧工单验收沿用原分支。起点、基线提交、验收范围或 QA 条件缺失时，保存为 `pending-plan`，补齐后再审批。
 
