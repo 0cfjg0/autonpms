@@ -24,6 +24,7 @@ let state;
 let selected;
 let logs = false;
 let dirty = false;
+let agentDirty = false;
 let rulesDirty = false;
 const rulesForm = $('#rulesForm');
 const rulesStatus = $('#rulesStatus');
@@ -137,9 +138,13 @@ function render(data) {
     fillRules(data.filters);
   }
   $('#service').textContent = '服务在线 · PID ' + data.pid;
-  $('#phase').textContent = data.busy ? '会话巡检中' : '当前没有巡检执行';
-  $('#loop').textContent = '/loop ' + Math.ceil(data.interval / 60000) + 'm /autonpms:autonpms tick';
-  $('#copy').disabled = false;
+  const phase = { scan: '本地扫描中', tick: '模型巡检中', inbox: '处理钉钉消息中' };
+  $('#phase').textContent = phase[data.phase] || (data.busy ? '会话巡检中' :
+    data.agent === 'off' ? '后台调度已关闭' : data.agent + ' · 等待消息或扫描');
+  if (!agentDirty) {
+    $('#agent').value = data.agent;
+  }
+  $('#applyAgent').disabled = $('#agent').value === data.agent;
   if (!dirty) {
     $('#seconds').value = data.interval / 1000;
   }
@@ -181,6 +186,9 @@ async function update(action = 'status') {
       return;
     }
     $('#error').textContent = data.warning || '';
+    if (action.startsWith('agent?')) {
+      agentDirty = false;
+    }
     if (action.startsWith('filters?')) {
       rulesDirty = false;
       rulesStatus.textContent = '已保存，下一轮生效';
@@ -220,14 +228,11 @@ $('#login').onclick = async () => {
     update();
   }
 };
-$('#copy').onclick = async () => {
-  try {
-    await navigator.clipboard.writeText($('#loop').textContent);
-    $('#saved').textContent = '已复制';
-  } catch {
-    $('#saved').textContent = '请手动复制命令';
-  }
+$('#agent').onchange = () => {
+  agentDirty = $('#agent').value !== state?.agent;
+  $('#applyAgent').disabled = !state || !agentDirty;
 };
+$('#applyAgent').onclick = () => update('agent?mode=' + $('#agent').value);
 $('#close').onclick = () => $('dialog').close();
 $('#list').onclick = () => { logs = false; list(); };
 $('#events').onclick = () => { logs = true; list(); };

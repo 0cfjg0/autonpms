@@ -91,7 +91,7 @@ function setupStatus() {
 for (const [name, action, description] of [
   ['get_daemon_status', 'status', '查看后台巡检运行状态和面板地址'],
   ['get_daemon_logs', 'logs', '查看最近的后台事件'],
-  ['open_dashboard', 'panel', '启动本机管理页面，返回地址，不开启巡检'],
+  ['open_dashboard', 'panel', '启动本机管理服务，按已保存的后台调度配置运行并返回地址'],
   ['open_npms_login', 'login', '首次使用自动安装 Chromium，打开 NPMS 扫码窗口']
 ]) {
   server.registerTool(name, { description, inputSchema: {},
@@ -241,7 +241,7 @@ server.registerTool('scan_bugs', {
   if (run) {
     run.scannedIds = null;
   }
-  const { result: snapshot } = await manage('scan');
+  const { result: snapshot } = await manage(run ? 'scan?runId=' + run.runId : 'scan');
   if (run) {
     run.scannedIds = new Set(snapshot.bugs.map(bug => bug.id));
   }

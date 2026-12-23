@@ -37,6 +37,11 @@ function sameChat(a, b) {
   return a.sender === b.sender && a.robotCode === b.robotCode && a.corp === b.corp;
 }
 
+export function pendingChats(state) {
+  const pending = (state.inbox || []).filter(m => !m.done && authorized(m));
+  return pending.filter((msg, i) => !pending.slice(0, i).some(prev => sameChat(prev, msg)));
+}
+
 async function deliver(state, m, send) {
   try {
     const response = await send({ title: 'AutoNPMS 处理结果', text: m.reply },
@@ -69,9 +74,7 @@ export function registerInbox(server, result, send = notifyMarkdown) {
   };
   tool('next_dingtalk_message', '领取一条待模型理解的单聊文本，返回同一人的历史和可审批对象。', {}, async state => {
     const inbox = state.inbox || [];
-    const pending = inbox.filter(m => !m.done && authorized(m));
-    const m = pending.find((msg, i) => !(msg.until > Date.now()) &&
-      !pending.slice(0, i).some(prev => sameChat(prev, msg)));
+    const m = pendingChats(state).find(msg => !(msg.until > Date.now()));
     if (!m) {
       return { empty: true };
     }

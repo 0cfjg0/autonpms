@@ -1,6 +1,7 @@
 import { NpmsSession } from './npms-session.js';
 import { planSummary } from './delivery-plan.js';
 import { replyListener } from './dingtalk-stream.js';
+import { createScheduler } from './scheduler.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -18,10 +19,32 @@ export function startServer() {
   let runId;
   let heartbeat;
   let closing = false;
-  const replies = replyListener(persist);
+  let replyScope;
+  const scheduler = createScheduler({
+    scan: () => session.run('scan'),
+    busy: () => closing || state.busy || session.busy,
+    report(phase, message) {
+      state.phase = phase;
+      persist(message);
+    }
+  });
+  const replies = replyListener(persist, scheduler.wake);
+  function syncScheduler() {
+    const ms = config.pollIntervalMs;
+    const valid = Number.isInteger(ms) && ms >= 1000 && ms <= 2147483647;
+    state.interval = valid ? ms : 300000;
+    state.agent = valid && ['claude', 'codex'].includes(config.agent) ? config.agent : 'off';
+    scheduler.configure(state.agent, state.interval);
+  }
   function syncReplies() {
     try {
       state.dingTalkStream = replies.sync();
+      syncScheduler();
+      const scope = JSON.stringify([config.dingTalkReplies, config.dingTalkRobotCode, config.dingTalkUserIds]);
+      if (scope !== replyScope) {
+        replyScope = scope;
+        scheduler.wake();
+      }
     } catch {
       state.dingTalkStream = '连接异常';
     }
@@ -52,6 +75,7 @@ export function startServer() {
 
   async function shutdown() {
     closing = true;
+    scheduler.configure('off', state.interval);
     clearInterval(heartbeat);
     replies.close();
     await session.close();
@@ -76,13 +100,23 @@ export function startServer() {
         persist('扫描规则已更新');
         break;
       }
+      case 'agent': {
+        const mode = params.get('mode');
+        if (!['off', 'claude', 'codex'].includes(mode) || process.env.AUTONPMS_AGENT !== undefined) {
+          throw new Error('执行器无效或已由系统环境变量 AUTONPMS_AGENT 指定');
+        }
+        saveSettings({ AUTONPMS_AGENT: mode });
+        syncScheduler();
+        persist('后台调度已切换为 ' + state.agent);
+        break;
+      }
       case 'interval': {
         const interval = Number(params.get('ms'));
         if (!Number.isInteger(interval) || interval < 1000 || interval > 2147483647 || process.env.NPMS_POLL_INTERVAL_MS) {
           throw new Error('间隔需为 1000 至 2147483647 毫秒且未被系统环境变量覆盖');
         }
         saveSettings({ NPMS_POLL_INTERVAL_MS: interval });
-        state.interval = interval;
+        syncScheduler();
         persist('巡检间隔更新为 ' + interval / 1000 + ' 秒');
         break;
       }
@@ -99,7 +133,7 @@ export function startServer() {
         break;
       }
       case 'begin':
-        if (state.busy) {
+        if (state.busy || state.phase === 'scan') {
           throw new Error('已有会话在巡检');
         }
         runId = params.get('runId');
@@ -125,7 +159,7 @@ export function startServer() {
         }
         break;
       case 'shutdown':
-        if (state.busy || session.busy) {
+        if (state.busy || session.busy || scheduler.running) {
           throw new Error('请等待当前会话巡检结束');
         }
         await shutdown();
@@ -163,7 +197,9 @@ export function startServer() {
       if (!status) {
         const name = url.pathname.slice(5);
         if (['login', 'scan', 'check', 'snapshot', 'resolve'].includes(name) && !closing) {
-          const result = await session.run(name, url.searchParams.get('ids')?.split(','));
+          const cached = name === 'scan' && state.busy && state.phase === 'tick' &&
+            url.searchParams.get('runId') === runId ? scheduler.takeSnapshot() : null;
+          const result = cached ?? await session.run(name, url.searchParams.get('ids')?.split(','));
           return res.end(JSON.stringify({ instance: state.instance, result, login: state.login }));
         }
         await action(name, url.searchParams);

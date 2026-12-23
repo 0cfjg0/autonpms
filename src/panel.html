@@ -16,8 +16,12 @@
   <div class="row">
     <h1 id="phase">正在读取状态</h1>
     <div class="actions">
-      <code id="loop"></code>
-      <button id="copy" class="primary">复制定时命令</button>
+      <label>后台调度 <select id="agent">
+        <option value="off">关闭</option>
+        <option value="claude">Claude Code</option>
+        <option value="codex">Codex</option>
+      </select></label>
+      <button id="applyAgent" class="primary" disabled>应用</button>
     </div>
   </div>
   <dl id="metrics"></dl>
@@ -28,7 +32,7 @@
     <span id="streamState"></span>
   </div>
   <form id="settings" class="row">
-    <label>默认间隔 <input id="seconds" type="number" min="1" max="2147483" required step="0.001"> 秒</label>
+    <label>本地扫描间隔 <input id="seconds" type="number" min="1" max="2147483" required step="0.001"> 秒</label>
     <button>保存</button><span id="saved" role="status"></span>
   </form>
   <details id="rules">

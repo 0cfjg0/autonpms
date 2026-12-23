@@ -63,6 +63,7 @@ export function refreshConfig() {
   timeoutMs: Number(value('NPMS_TIMEOUT_MS', '30000')),
   limit: Number(value('NPMS_LIMIT', '0')),
   pollIntervalMs: Number(value('NPMS_POLL_INTERVAL_MS', '300000')),
+  agent: String(value('AUTONPMS_AGENT', 'off')).trim().toLowerCase(),
   repositories: value('NPMS_REPOSITORIES', '[]'),
   bugFilters: value('NPMS_BUG_FILTERS', '{}'),
   autoWonderWorkspaceId: Number(value('AUTOWONDER_WORKSPACE_ID', '0')),

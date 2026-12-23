@@ -8,7 +8,7 @@ autonpms 是供 Codex 和 Claude Code 使用的本地缺陷巡检插件，包含
 
 autonpms 适合需要同时维护多个代码仓库、在 NPMS 接收缺陷并通过 AutoWonder 跟进修复的研发人员。
 
-- **日常巡检**：上班后查看指派给自己的未解决缺陷，或在 Claude Code 当前会话里定时检查新增缺陷。
+- **日常巡检**：上班后查看指派给自己的未解决缺陷，或开启本机后台扫描。
 - **整理缺陷**：从原始反馈提取业务场景、复现步骤和预期结果，交由 AutoWonder 排查和修复。
 - **跟踪交付**：在本机管理面板查看哪些缺陷待确认建单、哪些正在交付、哪些验收失败或等待合入。
 
@@ -23,7 +23,7 @@ autonpms 适合需要同时维护多个代码仓库、在 NPMS 接收缺陷并�
 
 例如，在课程列表页从上学期切换到本学期，列表仍显示上学期的课程。预期列表只显示本学期的课程。
 
-定时巡检随 Claude Code 会话结束而停止。管理面板可以独立运行，面板在线只表示本机服务可用。插件不会自动批准建单、合入代码或回写 NPMS。
+后台调度由本机管理服务运行，关闭交互会话后仍可工作。建单和合入分别需要真人审批，所有目标仓库合入后自动回写 NPMS。
 
 ## 独立安装
 
@@ -121,21 +121,19 @@ npm run npms:snapshot
 
 `npm run npms:watch` 每隔 `NPMS_POLL_INTERVAL_MS` 毫秒采集一次，适合后台更新本地缺陷快照。完整的模型分析和钉钉通知由宿主 Agent 调度 Skill 执行。
 
-## 当前会话巡检
+## 按需唤醒模型
 
-在 Claude Code 会话内输入 `/autonpms:autonpms` 执行一次，或用原生定时命令每 5 分钟执行一轮：
+在面板选择“后台调度”中的 Claude Code 或 Codex，点击“应用”。默认关闭，也可配置 `AUTONPMS_AGENT=claude`、`codex` 或 `off`。所选 CLI 需已登录并安装插件、配置 MCP 和非交互权限。
 
-```text
-/loop 5m /autonpms:autonpms tick
-```
+默认每 5 分钟本地采集一次，空闲时不启动模型。有待分析、待通知、钉钉批准待建单或在途工单时才启动单轮巡检。启用 `DINGTALK_REPLIES=true` 后，授权单聊通过 Stream 推送，入队即唤醒消息处理。详见[钉钉回复审批](plugins/autonpms/USER_GUIDE.md#钉钉回复审批)。
 
-在同一会话中要求查看或取消 autonpms 定时任务。以 Claude Code 实际任务列表为准，关闭会话后停止。插件缓存需更新并重载。启用钉钉回复后，用 `/loop 1m /autonpms:autonpms inbox` 让当前模型独立处理单聊文本、追问和结果反馈。普通巡检也会读取积压消息。详见[钉钉回复审批](plugins/autonpms/USER_GUIDE.md#钉钉回复审批)。
+升级时取消已有 AutoNPMS `/loop`、Cron 和外部重复任务，更新插件并重启管理服务。手动单次巡检仍可用 `/autonpms:autonpms tick` 或 `$autonpms tick`，单次处理消息将 `tick` 换成 `inbox`。
 
 ## 本机管理面板
 
 `npm run daemon -- panel` 启动[控制台](http://127.0.0.1:17321)。也可通过 open_dashboard 启动。status、logs 和 shutdown 分别用于查询、日志和退出，install / uninstall 仅管理 Windows 登录时启动面板。旧 start 命令兼容为启动面板。
 
-面板独立运行，只显示当前轮次及历史结果，默认间隔按分钟向上取整生成命令，调整不会修改已有会话任务。begin_inspection 和 finish_inspection 登记每轮。面板每 15 秒更新服务心跳，巡检时 MCP 每 30 秒上报会话心跳，最长维持一小时，超过两分钟无心跳记为失联。仅信任本机用户，不要代理到公网。
+面板显示后台调度、当前轮次及历史结果，保存扫描间隔后自动重新计时。begin_inspection 和 finish_inspection 登记每轮。服务每 15 秒更新心跳，巡检时 MCP 每 30 秒上报会话心跳，最长维持一小时，超过两分钟无心跳记为失联。仅信任本机用户，不要代理到公网。
 
 点击缺陷标题可查看分析和审批建单，批准后在交互会话中要求插件通过 get_approved_workitem 继续处理。
 

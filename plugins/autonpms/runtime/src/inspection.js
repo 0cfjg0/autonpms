@@ -33,8 +33,8 @@ export async function inspect(browser, { full = false } = {}) {
 }
 
 export async function scan(browser, { notify = false } = {}) {
+  const result = await inspect(browser, { full: true });
   return withStateLock(async () => {
-    const result = await inspect(browser, { full: true });
     const state = await saveBugSnapshot(result.bugs, { complete: config.limit === 0 });
     const pending = result.bugs.filter((bug) => !state.bugs[bug.id].discoveryNotifiedAt);
     let notification = { sent: false, reason: 'not-requested' };

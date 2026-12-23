@@ -4,7 +4,7 @@ import { config, refreshConfig } from './config.js';
 import { enqueueReply } from './dingtalk-inbox.js';
 import { notifyMarkdown } from './dingtalk.js';
 
-export async function handleReply(frame, ack, log, send = notifyMarkdown) {
+export async function handleReply(frame, ack, log, send = notifyMarkdown, wake) {
   const message = JSON.parse(frame.data);
   let queued;
   for (let attempt = 0; ; attempt++) {
@@ -18,13 +18,19 @@ export async function handleReply(frame, ack, log, send = notifyMarkdown) {
       await delay(500);
     }
   }
-  ack();
+  try {
+    ack();
+  } finally {
+    if (queued) {
+      wake?.();
+    }
+  }
   if (!queued) {
     return;
   }
   const { sender } = queued;
   const title = 'AutoNPMS 已收到';
-  const text = '消息已入队，等待当前会话处理。';
+  const text = '消息已入队，处理结果将单独回复。';
   log('钉钉单聊消息已入队');
   try {
     await send({ title, text }, { userIds: [sender] });
@@ -33,7 +39,7 @@ export async function handleReply(frame, ack, log, send = notifyMarkdown) {
   }
 }
 
-export function replyListener(log) {
+export function replyListener(log, wake) {
   let client;
   let credentials;
   let pending = Promise.resolve();
@@ -61,7 +67,7 @@ export function replyListener(log) {
             return;
           }
           refreshConfig();
-          await handleReply(frame, () => stream.socketCallBackResponse(frame.headers.messageId, {}), log);
+          await handleReply(frame, () => stream.socketCallBackResponse(frame.headers.messageId, {}), log, notifyMarkdown, wake);
         }).catch(() => log('钉钉消息处理失败'));
       });
       stream.on('error', () => log('钉钉 Stream 连接异常'));

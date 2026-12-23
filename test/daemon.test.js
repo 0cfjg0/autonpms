@@ -14,6 +14,7 @@ test('隔离验证调度、心跳、审批和本机访问限制', async t => {
   process.env.NPMS_REPOSITORIES = JSON.stringify([{ path: 'demo', branch: 'main' }]);
   process.env.DINGTALK_REPLIES = 'false';
   delete process.env.NPMS_POLL_INTERVAL_MS;
+  delete process.env.AUTONPMS_AGENT;
   delete process.env.NPMS_BUG_FILTERS;
   const { startServer } = await import('../src/daemon.js');
   const { manage, health, address, snapshot } = await import('../src/daemon-client.js');
@@ -26,6 +27,7 @@ test('隔离验证调度、心跳、审批和本机访问限制', async t => {
   });
   const initial = await manage('status');
   assert.equal(initial.busy, false);
+  assert.equal(initial.agent, 'off');
   assert.equal(health({ ...initial, heartbeat: 1 }), 'stale');
   const post = (route, origin = address) => fetch(address + '/api/' + route, {
     method: 'POST', headers: { origin, 'X-Autonpms': initial.instance }
@@ -41,6 +43,9 @@ test('隔离验证调度、心跳、审批和本机访问限制', async t => {
   assert.deepEqual((await manage('status')).filters, {});
   await assert.rejects(manage('start'));
   await manage('begin?runId=first');
+  assert.equal((await post('agent?mode=invalid')).status, 409);
+  assert.equal((await manage('agent?mode=codex')).agent, 'codex');
+  assert.equal((await manage('agent?mode=off')).agent, 'off');
   await assert.rejects(manage('begin?runId=second'));
   await assert.rejects(manage('finish?runId=second'));
   await manage('pulse?runId=first');

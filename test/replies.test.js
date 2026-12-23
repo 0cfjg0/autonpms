@@ -8,6 +8,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { setTimeout as delay } from 'node:timers/promises';
 
 test('钉钉单聊决策、全部通过、回执去重和插件领取', async t => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'npms-replies-'));
@@ -58,10 +59,11 @@ test('钉钉单聊决策、全部通过、回执去重和插件领取', async t 
   await saveState({ bugs });
   const replies = [];
   let ack = 0;
+  let wakes = 0;
   const send = (content, msgId, other = {}) => handleReply({ data: JSON.stringify({
     conversationType: '1', msgtype: 'text', robotCode: 'bot', senderStaffId: 'user',
     senderCorpId: 'corp', chatbotCorpId: 'corp', createAt: now, msgId, text: { content }, ...other
-  }) }, () => { ack++; }, () => {}, async message => { replies.push(message); });
+  }) }, () => { ack++; }, () => {}, async message => { replies.push(message); }, () => { wakes++; });
   await send('全部通过', 'a', { senderStaffId: 'stranger' });
   await send('全部通过', 'b', { conversationType: '2' });
   await send('不要全部通过', 'c');
@@ -69,8 +71,36 @@ test('钉钉单聊决策、全部通过、回执去重和插件领取', async t 
   await send('全部通过', 'e');
   await send('全部通过', 'e');
   assert.equal(ack, 6);
+  assert.equal(wakes, 3);
   assert.equal(replies.length, 3);
   assert.equal((await readState()).bugs[1].analysis.status, 'awaiting-create-approval');
+  const { createScheduler } = await import('../src/scheduler.js');
+  const calls = [];
+  const isolated = { bugs: {}, inbox: [] };
+  const scheduler = createScheduler({ busy: () => false, report() {}, read: async () => isolated,
+    scan: async () => ({ bugs: [] }), run: async (agent, task) => {
+      calls.push([agent, task]);
+      isolated.inbox[0].done = Date.now();
+    } });
+  try {
+    scheduler.configure('codex', 300000);
+    await scheduler.drain();
+    await scheduler.drain();
+    const frame = { data: JSON.stringify({ conversationType: '1', msgtype: 'text', robotCode: 'bot',
+      senderStaffId: 'user', senderCorpId: 'corp', chatbotCorpId: 'corp', createAt: now,
+      msgId: 'wake-test', text: { content: '查进度' } }) };
+    await handleReply(frame, () => {}, () => {}, async () => {}, () => {
+      isolated.inbox.push({ sender: 'user', robotCode: 'bot', msgId: 'wake-test' });
+      scheduler.wake();
+    });
+    await delay(50);
+    assert.deepEqual(calls, [['codex', 'inbox']]);
+    const saved = await readState();
+    saved.inbox = saved.inbox.filter(item => item.msgId !== 'wake-test');
+    await saveState(saved);
+  } finally {
+    scheduler.configure('off', 300000);
+  }
   const { registerInbox } = await import('../src/dingtalk-inbox.js');
   const handlers = {};
   let failed = true;
