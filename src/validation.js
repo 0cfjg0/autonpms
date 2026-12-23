@@ -116,7 +116,7 @@ async function verify({ repo, steps, expected, author }, branch, checks, evidenc
       const actual = await git(temp, 'log', '-1', '--format=%an <%ae>');
       evidence.push('Git Author：' + actual);
       if (actual !== author) {
-        throw new Error('交付分支 HEAD 作者与审批记录不符，请核对 Git Author');
+        throw new Error(`交付分支 HEAD 作者与审批记录不符，期望 ${author}，实际 ${actual}`);
       }
     }
     if (expected && commit !== expected) {

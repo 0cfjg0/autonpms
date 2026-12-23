@@ -49,6 +49,7 @@ test('钉钉单聊决策、全部通过、回执去重和插件领取', async t 
         developmentBranch: 'fix/aw-{workitemId}-schedule', acceptanceCriteria: ['正常'], uncertainties: [], summary: '排课'
       } };
   }
+  bugs[2].analysis.author = 'Example User <user@example.org>';
   const { imagePath } = await import('../src/bug-source.js');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   const filename = 'npms-2-' + createHash('sha256').update(png).digest('hex') + '.png';
@@ -155,6 +156,8 @@ test('钉钉单聊决策、全部通过、回执去重和插件领取', async t 
   const { workitem } = JSON.parse((await claim()).content[0].text);
   assert.equal(workitem.workspaceId, 1);
   assert.equal(workitem.title, '2-排课');
+  const authorFlag = 'git commit --author="Example User <user@example.org>"';
+  assert.ok(workitem.contentMd.includes(authorFlag));
   assert.match(workitem.contentMd, /remote .*develop/);
   assert.equal(workitem.document.contentMd, workitem.contentMd);
   assert.ok(workitem.contentMd.includes(filename));
@@ -167,6 +170,8 @@ test('钉钉单聊决策、全部通过、回执去重和插件领取', async t 
   const pack = JSON.parse((await call('prepare_delivery', args)).content[0].text);
   assert.equal(pack.branch, 'fix/aw-11962-schedule');
   assert.ok(pack.contentMd.includes(pack.branch));
+  assert.ok(pack.contentMd.includes(authorFlag));
+  assert.ok((await fs.readFile(pack.files[0].sourcePath, 'utf8')).includes(authorFlag));
   assert.deepEqual(pack.files.map(f => f.filename), ['implementation-plan.md', 'acceptance.md', 'qa-config.md']);
   assert.match(await fs.readFile(pack.files[0].sourcePath, 'utf8'), /已有相关修复，优先验收/);
   assert.ok((await call('prepare_delivery', { ...args, workitemId: 11963 })).isError);

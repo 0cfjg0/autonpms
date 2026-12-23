@@ -2,7 +2,21 @@ import { z } from 'zod';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { config } from './config.js';
+import { config, validAuthor } from './config.js';
+
+export function authorInstructions(author) {
+  if (!author) {
+    return [];
+  }
+  if (!validAuthor(author)) {
+    throw new Error('Git Author 格式应为 姓名 <邮箱>');
+  }
+  return [
+    'Git Author `' + author + '`',
+    '各仓库新增和返工提交都使用 `git commit --author="' + author + '" -m "提交说明"`，保留实际 Committer。',
+    '推送前用 `git log -1 --format="%an <%ae>"` 核对姓名和邮箱。不得用平台账号或隐私邮箱替代，无法匹配时暂停并报告。'
+  ];
+}
 
 const text = z.string().trim().min(1).max(1000);
 const id = z.number().int().positive();
@@ -64,8 +78,7 @@ export async function writeDeliveryFiles(bug, workitemId) {
       '# NPMS #' + bug.id + ' · AutoWonder #' + workitemId,
       '审批时间：' + a.approval.at, ...summary,
       'sourceBranch: ' + branch,
-      ...(a.author ? ['Git Author：' + a.author,
-        '新增提交通过 git commit --author 指定以上作者，保留实际 Committer。提交后核对作者姓名和邮箱。'] : []),
+      ...authorInstructions(a.author),
       '从已批准起点核对 HEAD，记录各仓库实际 baseCommit、targetBranch、headCommit。返工沿用原分支。',
       '已有相关修复时先验证，避免重复修改。', a.summary
     ],

@@ -4,7 +4,7 @@ import { registerInbox } from './dingtalk-inbox.js';
 import { registerWorkitemQueue } from './workitem-queue.js';
 import { imagePath, readImage, sourceMarkdown } from './bug-source.js';
 import { issueSchema, latestExecution, needsRecovery, reportIssue } from './workitem-health.js';
-import { branchFor, checkPlan, planSchema, planSummary, writeDeliveryFiles } from './delivery-plan.js';
+import { authorInstructions, branchFor, checkPlan, planSchema, planSummary, writeDeliveryFiles } from './delivery-plan.js';
 import { bugFilters, readFilters, saveFilters } from './bug-filters.js';
 import { validate, validatePending, validationCommands } from './validation.js';
 import { decide, canDispatch, matchingRepositories } from './approval.js';
@@ -335,7 +335,7 @@ function defectDescription(analysis, heading) {
   const steps = analysis.reproductionSteps || [];
   return [
     heading + ' 问题现象', analysis.summary,
-    ...(analysis.author ? ['Git Author：' + analysis.author + '。新增提交使用此作者，保留实际提交者。'] : []),
+    ...authorInstructions(analysis.author),
     ...(analysis.feedbackSummary ? [heading + ' 本次打回问题', analysis.feedbackSummary] : []),
     heading + ' 复现步骤', ...(steps.length ? steps.map((step, i) => `${i + 1}. ${step}`) : ['原缺陷未提供，待确认']),
     heading + ' 预期结果', ...analysis.acceptanceCriteria.map(item => '- ' + item),
