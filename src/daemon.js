@@ -1,7 +1,7 @@
 import { NpmsSession } from './npms-session.js';
 import { planSummary } from './delivery-plan.js';
 import { replyListener } from './dingtalk-stream.js';
-import { createScheduler } from './scheduler.js';
+import { createScheduler, runAgent } from './scheduler.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -16,11 +16,23 @@ const assets = new Map([['/', 'text/html'], ['/panel.css', 'text/css'], ['/panel
 export function startServer() {
   const state = { instance: randomUUID(), pid: process.pid, started: Date.now(),
     busy: false, logs: [] };
-  let runId;
+  let run;
+  let workerId;
   let heartbeat;
   let closing = false;
   let replyScope;
   const scheduler = createScheduler({
+    async run(agent, task) {
+      workerId = randomUUID();
+      try {
+        await runAgent(agent, task, workerId);
+      } finally {
+        if (run?.owner === workerId) {
+          finish('执行器退出，巡检未完成');
+        }
+        workerId = null;
+      }
+    },
     scan: () => session.run('scan'),
     busy: () => closing || state.busy || session.busy,
     report(phase, message) {
@@ -69,7 +81,7 @@ export function startServer() {
   function finish(message) {
     state.last = { time: Date.now(), message };
     state.busy = false;
-    runId = null;
+    run = null;
     persist(message);
   }
 
@@ -84,7 +96,15 @@ export function startServer() {
     server.close();
   }
 
-  async function action(name, params) {
+  function requireRun(params, owner, finishing = false) {
+    if (!run || run.id !== params.get('runId') || run.owner !== owner || (run.finishing && !finishing)) {
+      throw new Error('巡检编号或执行器不匹配，或已开始收尾');
+    }
+    state.sessionHeartbeat = Date.now();
+    return run;
+  }
+
+  async function action(name, params, owner) {
     if (closing) {
       throw new Error('正在退出');
     }
@@ -136,21 +156,22 @@ export function startServer() {
         if (state.busy || state.phase === 'scan') {
           throw new Error('已有会话在巡检');
         }
-        runId = params.get('runId');
-        if (!runId) {
-          throw new Error('缺少巡检编号');
+        if (!params.get('runId') || (owner && owner !== workerId)) {
+          throw new Error('缺少巡检编号或执行器已失效');
         }
+        run = { id: params.get('runId'), owner };
         state.busy = true;
         state.runStarted = Date.now();
         state.sessionHeartbeat = state.runStarted;
         persist('会话开始巡检');
         break;
       case 'pulse':
+      case 'prepare-finish':
       case 'finish':
-        if (!state.busy || runId !== params.get('runId')) {
-          throw new Error('当前巡检编号不匹配');
+        requireRun(params, owner, name === 'finish');
+        if (name === 'prepare-finish') {
+          run.finishing = true;
         }
-        state.sessionHeartbeat = Date.now();
         if (name === 'finish') {
           const total = Number(params.get('total'));
           const passed = Number(params.get('passed'));
@@ -196,13 +217,31 @@ export function startServer() {
       res.setHeader('Content-Type', 'application/json');
       if (!status) {
         const name = url.pathname.slice(5);
-        if (['login', 'scan', 'check', 'snapshot', 'resolve'].includes(name) && !closing) {
-          const cached = name === 'scan' && state.busy && state.phase === 'tick' &&
-            url.searchParams.get('runId') === runId ? scheduler.takeSnapshot() : null;
-          const result = cached ?? await session.run(name, url.searchParams.get('ids')?.split(','));
-          return res.end(JSON.stringify({ instance: state.instance, result, login: state.login }));
+        const owner = req.headers['x-autonpms-worker'] || null;
+        if (name === 'scanned') {
+          const current = requireRun(url.searchParams, owner);
+          return res.end(JSON.stringify({ instance: state.instance, ids: current.ids || [] }));
         }
-        await action(name, url.searchParams);
+        if (['login', 'scan', 'check', 'snapshot', 'resolve'].includes(name) && !closing) {
+          const current = name === 'scan' && url.searchParams.has('runId') ? requireRun(url.searchParams, owner) : null;
+          if (current) {
+            current.ids = null;
+            current.scanning = true;
+          }
+          try {
+            const cached = current && state.phase === 'tick' ? scheduler.takeSnapshot() : null;
+            const result = cached ?? await session.run(name, url.searchParams.get('ids')?.split(','));
+            if (current) {
+              requireRun(url.searchParams, owner).ids = result.bugs.map(bug => bug.id);
+            }
+            return res.end(JSON.stringify({ instance: state.instance, result, login: state.login }));
+          } finally {
+            if (current) {
+              current.scanning = false;
+            }
+          }
+        }
+        await action(name, url.searchParams, owner);
       }
       const data = await readState().catch(() => ({ bugs: {}, warning: '缺陷状态读取失败' }));
       const counts = {};
@@ -242,7 +281,10 @@ export function startServer() {
     persist('管理服务启动');
     heartbeat = setInterval(() => {
       syncReplies();
-      if (state.busy && Date.now() - state.sessionHeartbeat > 120000) {
+      if (run && (run.owner || run.scanning)) {
+        state.sessionHeartbeat = Date.now();
+      }
+      if (run && (Date.now() - state.sessionHeartbeat > 15 * 60000 || Date.now() - state.runStarted > 3600000)) {
         finish('巡检会话失联');
       } else {
         persist();

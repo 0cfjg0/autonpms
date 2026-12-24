@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 test('隔离验证调度、心跳、审批和本机访问限制', async t => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'npms-test-'));
@@ -53,6 +55,22 @@ test('隔离验证调度、心跳、审批和本机访问限制', async t => {
   await manage('finish?runId=first&ok=true');
   assert.equal(snapshot().busy, false);
   assert.equal(snapshot().last.message, '会话巡检完成');
+  const invoke = async (name, args = {}) => {
+    const client = new Client({ name: 'reconnect-test', version: '1' });
+    try {
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: ['src/mcp-server.js'], env: process.env }));
+      return await client.callTool({ name, arguments: args });
+    } finally {
+      await client.close();
+    }
+  };
+  const { runId } = JSON.parse((await invoke('begin_inspection')).content[0].text);
+  assert.equal(snapshot().busy, true);
+  await assert.rejects(manage('scan?runId=stale'), /不匹配/);
+  const completed = await invoke('finish_inspection', { runId, ok: true });
+  assert.equal(JSON.parse(completed.content[0].text).ok, true);
+  assert.ok((await invoke('finish_inspection', { runId, ok: true })).isError);
+  assert.equal(snapshot().busy, false);
   await saveState({ bugs: { 123: { id: '123', analysis: {
     status: 'awaiting-create-approval', notification: { sent: true }, targetWorkspaceId: 1, targets: [{ id: 5, name: 'demo', branch: 'main' }]
   } } } });

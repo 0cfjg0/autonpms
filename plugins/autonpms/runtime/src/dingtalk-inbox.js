@@ -42,6 +42,16 @@ export function pendingChats(state) {
   return pending.filter((msg, i) => !pending.slice(0, i).some(prev => sameChat(prev, msg)));
 }
 
+export function retryReply(msgId, send = notifyMarkdown) {
+  return withStateLock(async () => {
+    const state = await readState();
+    const message = pendingChats(state).find(item => item.msgId === msgId);
+    if (message?.reply && !(message.until > Date.now())) {
+      return deliver(state, message, send);
+    }
+  });
+}
+
 async function deliver(state, m, send) {
   try {
     const response = await send({ title: 'AutoNPMS 处理结果', text: m.reply },

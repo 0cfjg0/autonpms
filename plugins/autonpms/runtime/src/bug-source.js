@@ -7,6 +7,15 @@ function digest(data) {
   return createHash('sha256').update(data).digest('hex');
 }
 
+export function reactivatedAfter(source, timestamp) {
+  const feedback = source?.latestFeedback;
+  if (!feedback) {
+    return false;
+  }
+  const date = feedback.match(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)[,，]/)?.[1];
+  return !(Date.parse(date?.replace(' ', 'T') + '+08:00') < Date.parse(timestamp));
+}
+
 export function parseSource(text) {
   const lines = text.replaceAll('\r', '').split('\n');
   const start = lines.findIndex(line => /^(重现步骤|复现步骤|问题描述|缺陷描述|Bug描述)\s*[:：]?$/i.test(line.trim()));

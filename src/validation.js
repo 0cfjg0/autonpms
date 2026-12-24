@@ -109,7 +109,9 @@ async function verify({ repo, steps, expected, author }, branch, checks, evidenc
   try {
     const remotes = await git(repo.path, 'remote');
     const source = remotes.split(/\s+/).includes('origin') ? await git(repo.path, 'remote', 'get-url', 'origin') : repo.path;
-    await git(repo.path, 'clone', '--quiet', '--no-local', '--depth=1', '--single-branch', '--branch', branch, '--', source, temp);
+    const cache = expected && await git(repo.path, 'rev-parse', '--is-shallow-repository') === 'false'
+      ? ['--reference-if-able', repo.path] : ['--depth=1'];
+    await git(repo.path, 'clone', '--quiet', '--no-local', ...cache, '--single-branch', '--no-tags', '--branch', branch, '--', source, temp);
     const head = () => git(temp, 'rev-parse', 'HEAD');
     const commit = await head();
     if (author) {

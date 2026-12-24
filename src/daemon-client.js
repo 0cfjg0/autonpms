@@ -39,7 +39,7 @@ async function request(action, state) {
   const response = await new Promise((resolve, reject) => {
     const req = httpRequest(address + '/api/' + action, {
       method: action === 'status' ? 'GET' : 'POST',
-      headers: { 'X-Autonpms': state.instance },
+      headers: { 'X-Autonpms': state.instance, 'X-Autonpms-Worker': process.env.AUTONPMS_WORKER_ID || '' },
       signal: AbortSignal.timeout(longRunning ? 1800000 : 2500)
     }, resolve);
     req.once('error', reject);

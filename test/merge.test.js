@@ -143,6 +143,26 @@ test('钉钉分仓审批、全部合并、复查与 NPMS 已解决回写', async
     merged: true, body: 'NPMS #1 · AutoWonder #11971' };
   await assert.rejects(tools.reconcile_merged_pull({ ...external, body: 'NPMS #11 · AutoWonder #11971' }), /关联/);
   await assert.rejects(tools.reconcile_merged_pull({ ...external, base: 'wrong' }), /不匹配/);
+  const git = (...args) => execFileSync('git', ['-C', home, '-c', 'user.name=test', '-c', 'user.email=test@example.org', ...args],
+    { encoding: 'utf8', input: '' }).trim();
+  const tree = git('mktree');
+  const original = git('commit-tree', tree, '-m', 'original');
+  const updated = git('commit-tree', tree, '-p', original, '-m', 'updated');
+  a.validation = { pulls: { 41: { ...external, commit: original } } };
+  await saveState(state);
+  await assert.rejects(tools.reconcile_merged_pull({ ...external, commit: updated }));
+  git('update-ref', 'refs/remotes/origin/main', updated);
+  await assert.rejects(tools.reconcile_merged_pull({ ...external, commit: updated, body: '' }), /关联/);
+  assert.ok((await tools.reconcile_merged_pull({ ...external, commit: updated })).resolve);
+  assert.equal((await readState()).bugs[1].analysis.validation.pulls[41].commit, original);
+  delete a.validation;
+  state.bugs[1].detail = { source: { latestFeedback: '2026-12-23 15:48:25, 由 测试 激活。' } };
+  a.createdAt = '2026-12-21T09:00:00Z';
+  await saveState(state);
+  await assert.rejects(tools.reconcile_merged_pull(external), /不匹配/);
+  delete state.bugs[1].detail;
+  delete a.createdAt;
+  await saveState(state);
   assert.ok((await tools.reconcile_merged_pull(external)).resolve);
   assert.deepEqual((await tools.merge_queue()).resolve, ['1']);
 });

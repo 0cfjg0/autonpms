@@ -3,7 +3,7 @@ import path from 'node:path';
 import { config } from './config.js';
 import { readState } from './state-store.js';
 import { canDispatch } from './approval.js';
-import { pendingChats } from './dingtalk-inbox.js';
+import { pendingChats, retryReply } from './dingtalk-inbox.js';
 
 export function inspectionNeeded(state, scanned = true) {
   return Object.values(state.bugs).some(bug => {
@@ -19,7 +19,7 @@ export function inspectionNeeded(state, scanned = true) {
   });
 }
 
-export function runAgent(agent, task) {
+export function runAgent(agent, task, workerId) {
   if (!['claude', 'codex'].includes(agent) || !['tick', 'inbox'].includes(task)) {
     throw new Error('执行器或任务无效');
   }
@@ -28,7 +28,7 @@ export function runAgent(agent, task) {
     ['exec', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-'];
   const skill = agent === 'claude' ? '/autonpms:autonpms' : '$autonpms';
   const home = path.dirname(config.settingsDir);
-  const env = { ...process.env, AUTONPMS_HOME: home };
+  const env = { ...process.env, AUTONPMS_HOME: home, AUTONPMS_WORKER_ID: workerId };
   if (windows) {
     env.NoDefaultCurrentDirectoryInExePath = '1';
   }
@@ -45,17 +45,19 @@ export function runAgent(agent, task) {
       if (code === 0) {
         resolve();
       } else {
-        reject(new Error('执行器退出'));
+        reject(new Error('执行器退出', { cause: code }));
       }
     });
   });
 }
 
-export function createScheduler({ scan, busy, report, run = runAgent, read = readState, now = Date.now }) {
+export function createScheduler({ scan, busy, report, run = runAgent, retry = retryReply, read = readState, now = Date.now }) {
   let agent = 'off';
   let interval;
   let timer;
   let nextScan = Infinity;
+  let nextTick = 0;
+  let skipNextScan = false;
   let nextMessage = Infinity;
   let running = false;
   let failures = 0;
@@ -107,11 +109,16 @@ export function createScheduler({ scan, busy, report, run = runAgent, read = rea
         const messages = pendingChats(await read());
         const first = messages.find(m => !m.until || m.until <= now());
         if (first && agent === mode) {
-          report('inbox', '钉钉消息唤醒 ' + mode);
-          await run(mode, 'inbox');
+          if (first.reply) {
+            report('inbox', '本地重发钉钉回复');
+            await retry(first.msgId);
+          } else {
+            report('inbox', '钉钉消息唤醒 ' + mode);
+            await run(mode, 'inbox');
+          }
           const left = pendingChats(await read());
           if (left.some(m => m.msgId === first.msgId && !(m.until > now()))) {
-            throw new Error('消息未处理');
+            throw new Error(first.reply ? '钉钉重发失败' : '消息未处理');
           }
           failures = 0;
           nextMessage = Math.min(nextMessage, ...left.map(m => m.until || now()));
@@ -119,6 +126,8 @@ export function createScheduler({ scan, busy, report, run = runAgent, read = rea
           nextMessage = Math.min(nextMessage, ...messages.map(m => m.until || now()));
         }
       } else if (scanning) {
+        const skipTick = skipNextScan;
+        skipNextScan = false;
         report('scan');
         try {
           const result = await scan();
@@ -128,17 +137,26 @@ export function createScheduler({ scan, busy, report, run = runAgent, read = rea
         }
         const state = await read();
         if (agent === mode && !busy() && nextMessage > now() && inspectionNeeded(state, Boolean(snapshot))) {
-          report('tick', '有待办或在途工单，唤醒 ' + mode);
-          await run(mode, 'tick');
+          if (!skipTick && now() >= nextTick) {
+            skipNextScan = true;
+            nextTick = now() + 15 * 60000;
+            report('tick', '有待办或在途工单，唤醒 ' + mode);
+            await run(mode, 'tick');
+          } else {
+            report('scan', '巡检间隔内，仅本地采集');
+          }
         } else if (snapshot && nextMessage > now()) {
           report('scan', '扫描完成，无需调用模型');
         }
       }
-    } catch {
+    } catch (error) {
       if (inbox) {
         nextMessage = now() + Math.min(300000, 15000 * 2 ** Math.min(failures++, 5));
       }
-      report(null, '后台处理未完成，请检查 CLI、插件和权限，保留待办');
+      const reason = ['钉钉重发失败', '消息未处理'].includes(error?.message) ? error.message :
+        Number.isInteger(error?.cause) ? '执行器退出码 ' + error.cause :
+        ['ENOENT', 'EACCES', 'EPERM'].includes(error?.code) ? '执行器启动失败 ' + error.code : '后台处理未完成';
+      report(null, reason + '，保留待办');
     } finally {
       if (scanning && mode === agent) {
         nextScan = now() + interval;

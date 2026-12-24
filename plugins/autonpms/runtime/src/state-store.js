@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
+import { reactivatedAfter } from './bug-source.js';
 
 const statePath = path.join(config.artifactDir, 'bug-state.json');
 
@@ -45,11 +46,25 @@ export async function saveBugSnapshot(bugs, { complete = false } = {}) {
     }
     const previous = state.bugs[bugKey] ?? {};
     const analysis = previous.analysis;
-    if (analysis && !analysis.workitemId && !analysis.claimedAt &&
-        bug.detail?.source && analysis.sourceRevision !== bug.detail.source.revision &&
-        analysis.status !== 'create-rejected') {
-      previous.previousAnalysis = analysis;
+    if (analysis?.status === 'resolved' && analysis.workitemClosedAt && analysis.resolvedAt &&
+        reactivatedAfter(bug.detail?.source, analysis.resolvedAt)) {
+      previous.resolvedHistory ??= [];
+      previous.resolvedHistory.push(analysis);
       delete previous.analysis;
+      delete previous.discoveryNotifiedAt;
+      if (previous.firstSeenAt) {
+        newBugs.push(bug);
+      }
+    }
+    if (analysis && !analysis.workitemId && !analysis.claimedAt &&
+        bug.detail?.source && analysis.status !== 'create-rejected') {
+      if (!analysis.sourceRevision) {
+        // 旧版分析未记录原文版本，以当前快照补齐基线，避免误判更新而重置审批。
+        analysis.sourceRevision = bug.detail.source.revision;
+      } else if (analysis.sourceRevision !== bug.detail.source.revision) {
+        previous.previousAnalysis = analysis;
+        delete previous.analysis;
+      }
     }
     if (!previous.firstSeenAt) {
       newBugs.push(bug);

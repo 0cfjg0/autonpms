@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { config } from './config.js';
+import { reactivatedAfter } from './bug-source.js';
 import { notifyPull, registerMerge } from './merge.js';
 import { readState, saveState, withStateLock } from './state-store.js';
 import { validationRepos } from './workspace-repos.js';
@@ -26,7 +27,8 @@ export function pendingPulls(bugs, candidates) {
   for (const bug of Object.values(bugs)) {
     const a = bug.analysis;
     const v = a?.validation;
-    if (a?.status !== 'pending-merge-approval' || a.issue || (a.delivery?.statusCategory !== 'DONE' && !localDelivery(a)) ||
+    if (a?.status !== 'pending-merge-approval' || reactivatedAfter(bug.detail?.source, a.createdAt) ||
+        a.issue || (a.delivery?.statusCategory !== 'DONE' && !localDelivery(a)) ||
         !a.approval?.approved || !v?.passed || v.branch !== a.developmentBranch || !a.targets?.length) {
       continue;
     }

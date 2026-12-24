@@ -7,15 +7,19 @@ import { config } from './config.js';
 import { notifyMarkdown } from './dingtalk.js';
 import { readState, saveState, withStateLock } from './state-store.js';
 import { manage } from './daemon-client.js';
+import { reactivatedAfter } from './bug-source.js';
 
 function eligible(bug) {
   const a = bug.analysis;
-  return a?.status === 'pending-merge-approval' && !a.issue && (a.delivery?.statusCategory === 'DONE' || localDelivery(a)) &&
+  return a?.status === 'pending-merge-approval' && !reactivatedAfter(bug.detail?.source, a.createdAt) && !a.issue && (a.delivery?.statusCategory === 'DONE' || localDelivery(a)) &&
     a.approval?.approved && a.validation?.passed && a.targets?.length && a.workspaceId === config.autoWonderWorkspaceId;
 }
 
 export function readyToResolve(bug) {
   const a = bug.analysis;
+  if (reactivatedAfter(bug.detail?.source, a?.createdAt)) {
+    return false;
+  }
   if (a?.status === 'resolved') {
     return Boolean(a.workspaceId === config.autoWonderWorkspaceId && a.workitemId &&
       a.resolution?.pendingCause && a.resolution.workitemId === a.workitemId && a.resolution.id === bug.id);
@@ -91,7 +95,7 @@ export function registerMerge(server, result, gitTarget) {
     const target = a?.targets?.find(t => t.id === input.repoId);
     if (!target || !a.workitemId || !a.approval?.approved || a.workspaceId !== config.autoWonderWorkspaceId ||
         ['resolved', 'workitem-canceled', 'workitem-deleted'].includes(a.status) ||
-        Date.parse(input.mergedAt) < Date.parse(a.createdAt) || input.headRepo !== input.repo ||
+        reactivatedAfter(bug.detail?.source, a.createdAt) || Date.parse(input.mergedAt) < Date.parse(a.createdAt) || input.headRepo !== input.repo ||
         input.base !== target.branch || input.head === input.base) {
       throw new Error('MR 与当前缺陷或目标分支不匹配');
     }
@@ -102,8 +106,17 @@ export function registerMerge(server, result, gitTarget) {
     const linked = new RegExp('AutoWonder(?: 工单)?[：: ]*#' + a.workitemId + '(?![0-9])').test(input.body) &&
       new RegExp('(?:bugID=|NPMS #)' + bug.id + '(?![0-9])').test(input.body);
     if (remote?.repo !== input.repo || (saved ? saved.number !== input.number || saved.repo !== input.repo ||
-        saved.head !== input.head || saved.commit !== input.commit || saved.base !== input.base : !linked)) {
+        saved.head !== input.head || saved.base !== input.base : !linked)) {
       throw new Error('仓库、MR 或原始缺陷和工单关联证据不符');
+    }
+    if (saved && saved.commit !== input.commit) {
+      if (!linked || !/^[a-f0-9]{40}$/i.test(saved.commit)) {
+        throw new Error('变更后的源提交缺少关联证据');
+      }
+      const check = async (from, to) => promisify(execFile)('git', ['merge-base', '--is-ancestor', from, to],
+        { cwd: local.path, timeout: 15000 });
+      await check(saved.commit, input.commit);
+      await check(input.commit, 'refs/remotes/origin/' + target.branch);
     }
     const { body, headRepo, ...record } = input;
     a.externalMerges ||= {};
@@ -127,6 +140,7 @@ export function registerMerge(server, result, gitTarget) {
     }
     await saveState(state);
     const reconcile = Object.values(state.bugs).filter(b => b.analysis?.workitemId && b.analysis.approval?.approved &&
+      !reactivatedAfter(b.detail?.source, b.analysis.createdAt) &&
       !['resolved', 'workitem-canceled', 'workitem-deleted'].includes(b.analysis.status) && !readyToResolve(b))
       .map(b => ({ id: b.id, workitemId: b.analysis.workitemId, targets: b.analysis.targets, createdAt: b.analysis.createdAt }));
     return result({ tasks, reconcile, resolve: Object.values(state.bugs).filter(readyToResolve).map(b => b.id),

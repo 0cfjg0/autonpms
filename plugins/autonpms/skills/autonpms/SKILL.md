@@ -23,6 +23,8 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 
 ## 后台调度与单轮巡检
 
+- 本轮调用 scan_bugs、report_workitem_issue、claim_dingtalk_workitem 和 finish_inspection 均传 begin_inspection 返回的同一个 runId。MCP 重连后继续使用该编号，不重复登记。只查工单基础状态时按工作空间批量调用 get_workitem_metadata，异常或需要核实交付时再查详情。
+
 - 通过 get_daemon_status 查看 service、agent、phase、interval 和 dingTalkStream。用户要求启停时用 open_dashboard 打开面板，提示选择后台调度并应用，复查实际状态。agent 为 off 时没有自动执行。钉钉接收还需核对 get_setup_status 的 replies 和 Stream 连接。
 - 管理服务定时在本地采集，按需唤醒 tick。Stream 入队主动唤醒 inbox。禁止创建 /loop、Cron 或其他轮询任务。升级时提醒用户取消旧的 AutoNPMS 循环。普通调用和 tick 都只巡检一轮。
 - 巡检前调用 begin_inspection 保存 runId 和 approvedIds，冲突时跳过。执行下列流程后始终调用 finish_inspection(runId, ok)，失败或未完成时 ok=false。仅本地修复任务可修改和提交对应缺陷分支。禁止替用户审批或未经钉钉审批合入。仅在获得用户通知授权时发送消息。
@@ -62,6 +64,8 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 9. 从 get_bug.validationCommands 为涉及仓库选用原名作为 testCommands，仅供本地验收使用。单独验收或复验时向 run_validation 传 id。未覆盖的业务标准由人工核对。
 
 ## 钉钉合入和缺陷回写
+
+先比较最近打回时间与本轮工单创建时间。新反馈不得沿用旧 MR、旧审批或旧工单回写；旧单已解决并关闭的，重新采集后按新缺陷分析、审批、建单。外部已合入的同一 MR 如追加了提交，须核实原始正文的双编号关联，更新本机目标分支远端跟踪引用，确认原验收提交是实际源提交的祖先，且目标分支包含实际源提交。仅限外部合入对账，禁止将旧审批用于新提交的合入操作。
 
 回写前逐条核对原缺陷和工单。调用 get_workitem_delivery_progress(id=工单号,workspaceId) 取 totalDurationMs 原值，再用 list_workitem_comments 读取开发完成和评审记录，按缺陷号、交付分支或提交排除串单。模型据此提炼一句缺陷原因，说明触发条件及导致错误的逻辑，禁止照抄标题、现象或需求，证据不足则保留待处理并说明。调用 resolve_merged_bugs，details 每项传 id、workitemId、totalDurationMs 和 cause。插件自动换算为小时并保留两位小数，选择首个有效解决版本，备注填入 AutoWonder 工单链接。回读已解决状态及链接才算成功。
 

@@ -99,7 +99,7 @@ for (const [name, action, description] of [
   }, async () => result(await manage(action)));
 }
 
-let activeRun;
+let currentRunId;
 server.registerTool('begin_inspection', {
   description: '登记当前会话的一轮巡检，返回 finish_inspection 需要的 runId',
   inputSchema: {}
@@ -109,16 +109,7 @@ server.registerTool('begin_inspection', {
   const bugs = Object.values((await readState()).bugs);
   const approvedIds = bugs.filter(canDispatch).map(bug => bug.id);
   const status = await manage('begin?runId=' + runId);
-  clearInterval(activeRun?.timer);
-  const timer = setInterval(() => {
-    if (Date.now() - status.runStarted > 3600000) {
-      clearInterval(timer);
-      return;
-    }
-    manage('pulse?runId=' + runId).catch(() => clearInterval(timer));
-  }, 30000);
-  timer.unref();
-  activeRun = { runId, timer };
+  currentRunId = runId;
   const tracked = bugs
     .filter(bug => bug.analysis?.workitemId && !['resolved', 'workitem-deleted', 'workitem-canceled'].includes(bug.analysis.status))
     .map(summarize);
@@ -129,20 +120,15 @@ server.registerTool('finish_inspection', {
   description: '结束本轮巡检，自动执行 DONE 工单的待验收队列并返回结果，即使巡检异常也需调用',
   inputSchema: { runId: z.string().uuid(), ok: z.boolean() }
 }, async ({ runId, ok }) => {
-  if (activeRun?.runId !== runId || activeRun.finishing) {
-    throw new Error('当前会话未持有该巡检任务');
-  }
-  const run = activeRun;
-  run.finishing = true;
+  await manage('prepare-finish?runId=' + runId);
   let validations = [];
   let completed = false;
   try {
     validations = await validatePending();
     completed = ok && validations.every(item => item.status === 'pending-merge-approval');
   } finally {
-    clearInterval(run.timer);
-    if (activeRun === run) {
-      activeRun = null;
+    if (currentRunId === runId) {
+      currentRunId = null;
     }
     const passed = validations.filter(item => item.status === 'pending-merge-approval').length;
     await manage('finish?' + new URLSearchParams({ runId, ok: completed, passed, total: validations.length }));
@@ -234,17 +220,11 @@ function summarize(bug) {
 }
 
 server.registerTool('scan_bugs', {
+  inputSchema: { runId: z.string().uuid().optional() },
   description: '复用 NPMS 浏览器登录态，采集指派给当前用户的未解决缺陷，并保存详情和本地状态。',
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
-}, async () => {
-  const run = activeRun;
-  if (run) {
-    run.scannedIds = null;
-  }
-  const { result: snapshot } = await manage(run ? 'scan?runId=' + run.runId : 'scan');
-  if (run) {
-    run.scannedIds = new Set(snapshot.bugs.map(bug => bug.id));
-  }
+}, async ({ runId = currentRunId }) => {
+  const { result: snapshot } = await manage(runId ? 'scan?runId=' + runId : 'scan');
   const state = await readState();
   return result({ count: snapshot.count, newBugs: snapshot.newBugs, bugs: snapshot.bugs.map((bug) => summarize(state.bugs[bug.id])) });
 });
@@ -377,7 +357,8 @@ server.registerTool('claim_dingtalk_workitem', {
   refreshConfig();
   const state = await readState();
   const bug = getBug(state, id);
-  if (activeRun?.runId !== runId || activeRun.finishing || !canDispatch(bug)) {
+  await manage('pulse?runId=' + runId);
+  if (!canDispatch(bug)) {
     throw new Error('巡检或审批已失效，或工单已领取');
   }
   const request = await approvedRequest(bug, workspace);
@@ -410,7 +391,7 @@ async function approvedRequest(bug, snapshot) {
   }
   const contentMd = workitemContent(bug, analysis);
   const source = bug.detail?.source;
-  if (!source || source.missing || source.revision !== analysis.sourceRevision) {
+  if (!source || source.missing || (analysis.sourceRevision && source.revision !== analysis.sourceRevision)) {
     throw new Error('缺陷原始资料已变化或不完整，请重新整理并确认。');
   }
   const attachments = [];
@@ -495,9 +476,12 @@ server.registerTool('record_workitem_created', {
 
 server.registerTool('report_workitem_issue', {
   description: '确认工单删除或报告交付异常。仅当返回 action 时由当前会话调用 AutoWonder control_delivery 一次；复查仍异常时报告 RETRY_FAILED。无法恢复会发送钉钉提醒。',
-  inputSchema: issueSchema,
+  inputSchema: { ...issueSchema, runId: z.string().uuid().optional() },
   annotations: { readOnlyHint: false, openWorldHint: true }
-}, async input => result(await reportIssue(input, notifyMarkdown, activeRun?.scannedIds)));
+}, async ({ runId = currentRunId, ...input }) => {
+  const scannedIds = runId ? new Set((await manage('scanned?runId=' + runId)).ids) : undefined;
+  return result(await reportIssue(input, notifyMarkdown, scannedIds));
+});
 
 server.registerTool('record_workitem_status', {
   description: '每轮提交真实工单状态和恢复信息。异常时执行返回的 upload 补传或 action 原轮次重试并复查，无法恢复时发送提醒。',

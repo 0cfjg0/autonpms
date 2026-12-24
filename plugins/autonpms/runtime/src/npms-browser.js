@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { config } from './config.js';
-import { collectSource } from './bug-source.js';
+import { collectSource, parseSource, reactivatedAfter } from './bug-source.js';
 
 async function installChromium() {
   const resolve = createRequire(import.meta.url).resolve;
@@ -249,6 +249,9 @@ export class NpmsBrowser {
       }
       if (!/^(激活|未解决|active)$/i.test(status)) {
         throw new Error('原缺陷非激活状态，未修改');
+      }
+      if (reactivatedAfter(parseSource(await page.locator('body').innerText()), analysis.createdAt)) {
+        throw new Error('缺陷已重新激活，不能使用旧工单解决');
       }
       const links = await page.locator('a[href]').evaluateAll(items => items.map(a => a.href));
       const link = links.find(url => matches(url, 'resolve'));
