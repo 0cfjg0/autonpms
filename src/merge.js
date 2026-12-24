@@ -183,6 +183,13 @@ export function registerMerge(server, result, gitTarget) {
       });
     }
     const action = details?.length ? 'resolve?ids=' + details.map(d => d.id).join(',') : 'resolve';
-    return result((await manage(action)).result);
+    try {
+      return result((await manage(action)).result);
+    } catch (error) {
+      if (error.code === 'NPMS_LOGIN_REQUIRED') {
+        return result({ deferred: true, reason: error.message });
+      }
+      throw error;
+    }
   });
 }

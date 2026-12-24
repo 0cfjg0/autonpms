@@ -24,6 +24,7 @@ test('交付门禁、可信命令、隔离执行、失败复验与重复调度',
   git('config', 'user.email', 'test@example.invalid');
   git('commit', '-qm', 'initial', '--allow-empty');
   git('branch', 'bugfix/ab-12');
+  git('branch', 'bugfix/ab-14');
   await fs.mkdir(path.join(root, '.npms'));
   const file = path.join(root, '.npms', 'validation.json');
   const profile = code => fs.writeFile(file, JSON.stringify([{ path: repo, commands: {
@@ -58,7 +59,12 @@ test('交付门禁、可信命令、隔离执行、失败复验与重复调度',
   await validatePending(event => events.push(event));
   assert.equal(events.length, 2);
 
-  await t.test('MCP 会话收尾自动验收，重复 DONE 不复跑，重新交付后复验', async () => {
+  await t.test('MCP 会话收尾自动验收、重新交付复验及 NPMS 登录失效', async context => {
+    const { NpmsSession } = await import('../src/npms-session.js');
+    context.mock.method(NpmsSession.prototype, 'run', async action => {
+      assert.ok(['scan', 'resolve'].includes(action));
+      throw new Error('NPMS 登录态失效，请在面板点击扫码登录');
+    });
     const { startServer } = await import('../src/daemon.js');
     const server = startServer();
     await once(server, 'listening');
@@ -117,6 +123,31 @@ test('交付门禁、可信命令、隔离执行、失败复验与重复调度',
       assert.equal(panel.busy, false);
       assert.match(panel.last.message, /1\/1/);
       assert.equal((await inspect(true)).validations.length, 0);
+      const mixedState = await readState();
+      const passed = mixedState.bugs[12].analysis;
+      Object.assign(passed, { workspaceId: 1, approval: { approved: true },
+        targets: [{ id: 5, name: 'repo', branch: 'main' }] });
+      passed.validation.sources[0].remote = { server: 'cnb', host: 'cnb.cool', repo: 'team/repo' };
+      mixedState.bugs[14] = { id: '14', analysis: { ...analysis, status: 'pending-validation',
+        testCommands: ['untrusted'] } };
+      await saveState(mixedState);
+      const mixed = await inspect(true);
+      assert.equal(mixed.ok, false);
+      assert.equal(mixed.validations[0].status, 'validation-failed');
+      assert.deepEqual(mixed.pulls.map(pull => pull.id), ['12']);
+      const deferredState = await readState();
+      deferredState.bugs[14].analysis = { ...passed, status: 'pending-validation',
+        developmentBranch: 'bugfix/ab-14', approval: undefined, validation: undefined };
+      await saveState(deferredState);
+      const { runId } = await call('begin_inspection');
+      await assert.rejects(call('scan_bugs', { runId }), /登录态失效/);
+      const resolution = await call('resolve_merged_bugs');
+      assert.equal(resolution.deferred, true);
+      const expired = await call('finish_inspection', { runId, ok: false });
+      assert.equal(expired.npmsScanDeferred, true);
+      assert.equal(expired.validations[0].status, 'pending-merge-approval', expired.validations[0].summary);
+      assert.deepEqual(expired.pulls.map(pull => pull.id), ['12']);
+      assert.match((await call('get_daemon_status')).last.message, /NPMS 缺陷采集待扫码/);
     } finally {
       await client.close();
       process.emit('SIGTERM');

@@ -2,7 +2,7 @@
 
 首次使用请看 [AutoNPMS 安装与使用手册](plugins/autonpms/USER_GUIDE.md)，包含客户端安装、首次配置、扫码登录、巡检、建单和验收示例。
 
-autonpms 是供 Codex 和 Claude Code 使用的本地缺陷巡检插件，包含 MCP 服务与共用 Skill。Playwright 复用 NPMS 浏览器登录态，宿主 Agent 使用自身的模型和认证配置分析缺陷、生成修复与验收文档。
+autonpms 是供 Codex 和 Claude Code 使用的本地缺陷巡检插件，包含 MCP 服务与共用 Skill。Playwright 复用 NPMS 浏览器登录态，宿主会话整理缺陷并生成交付材料，AutoWonder 数字员工按工单实施修复。需要本地接手时，由宿主会话按交付记录执行本地修复或验收。
 
 ## 使用场景
 
@@ -16,18 +16,15 @@ autonpms 适合需要同时维护多个代码仓库、在 NPMS 接收缺陷并�
 
 1. **发现缺陷**。插件复用 NPMS 登录态，按配置筛选缺陷，用缺陷编号更新本地记录。
 2. **描述问题**。当前会话根据 NPMS 记录整理缺陷，缺失信息标为待确认。根因和实现方案由 AutoWonder 判断。
-3. **确认建单**。经授权发送钉钉提醒。通知成功后，开发人员在会话或面板中审核修复范围，决定是否建单。
-4. **分配修复**。批准后，在交互会话中继续建单。插件通过 AutoWonder 创建工单、上传需求文档并分配数字员工，后续巡检跟踪交付进度。
-5. **自动验收**。工单交付状态为 `DONE` 后，插件在临时目录检出开发分支，执行本机授权的测试命令并生成报告。失败时可查看输出，修复后复验。
-6. **钉钉审批合入**。MR 发起后自动通知。单聊回复 `合并 12 15`、`合并 42!12` 或 `全部合并`。下次巡检复核提交并合入，全部仓库合入后将原 NPMS 缺陷改为已解决。
-
-例如，在课程列表页从上学期切换到本学期，列表仍显示上学期的课程。预期列表只显示本学期的课程。
-
-后台调度由本机管理服务运行，关闭交互会话后仍可工作。建单和合入分别需要真人审批，所有目标仓库合入后自动回写 NPMS。
+3. **确认建单**。补齐开工计划后，经授权发送钉钉提醒。通知成功后，开发人员可以在会话、面板或已启用审批的钉钉单聊确认。
+4. **分配修复**。面板批准后，在交互会话中继续建单。钉钉批准后，由消息处理触发巡检，扫描成功后领取待建单请求。建单时先创建未分配工单，核对所需文档和附件已上传后再分配数字员工。
+5. **自动验收**。交付状态为 `DONE` 或本地接手后已提交交付时，插件在临时目录检出交付分支，执行本机配置的检查并生成报告。失败时可修复后复验。
+6. **发起评审并合入**。宿主会话通过代码平台 MCP 创建或复用与验收提交一致的 MR，插件记录 MR 并发钉钉通知。接收人可单聊回复 `合并 12 15`、`合并 42!12` 或 `全部合并`。巡检复核批准的提交后执行合入。
+7. **回写并关闭**。所有目标仓库的合入均确认后，巡检核对工时和缺陷原因，回写 NPMS。确认 NPMS 已解决且工单链接有效后，按 AutoWonder 状态模板关闭工单。失败项保留待办供后续巡检复查。
 
 ## 独立安装
 
-需要 Node.js 20 或更高版本、npm 和仓库访问权限。首次启动需要访问 npm 依赖源，首次扫码或巡检需要下载 Playwright Chromium。使用 AutoWonder 交付功能还需在客户端单独配置 AutoWonder MCP。
+需要 Node.js 20 或更高版本、npm、Git 和仓库访问权限。首次启动需要访问 npm 依赖源，首次扫码或巡检需要下载 Playwright Chromium。使用工单交付功能需要在客户端配置 AutoWonder MCP，发起和合入 MR 还需要相应代码平台的 MCP。
 
 ### Claude Code
 
@@ -52,7 +49,7 @@ codex plugin add autonpms@autonpms
 - 启动器从已安装的插件复制运行文件，按文件内容和 Node 平台缓存依赖。首次启动如遇客户端超时，等待下载完成后重连 MCP。
 - 默认数据目录为 `~/.autonpms`。可通过 `AUTONPMS_HOME` 指定。原有 `~/.autonpms/project-root.txt` 指向有效目录时沿用原数据。两个客户端使用同一目录即可共享配置和登录态。
 - 配置位于数据目录的 `.npms/settings.json`，浏览器目录为 `.npms/browser-profile`，依赖缓存为 `.npms/runtime`。升级插件后重新加载客户端。已有常驻管理服务需要重新启动才能加载新版本。
-- 首次配置完成后让插件调用 `open_npms_login`，或在管理面板点击扫码登录。以下 npm 命令仅适用于源码开发环境。
+- README 中的 npm 命令在源码仓库根目录执行。通过客户端独立安装时，可以直接调用文中对应的 MCP 工具。
 
 ### 开发与打包
 
@@ -60,13 +57,23 @@ codex plugin add autonpms@autonpms
 
 ## 首次配置
 
-插件首次使用时通过 `get_setup_status` 检查配置。Agent 收集目标工作空间、数字员工、巡检参数、缺陷筛选条件和钉钉通知凭证，并调用 `configure_autonpms` 保存。
+通过 `get_setup_status` 查看缺失项，用 `configure_autonpms` 保存配置。完整建单流程需要 NPMS 地址、姓名拼音首字母、AutoWonder 工作空间及数字员工 ID、钉钉企业机器人的 RobotCode 与接收人，以及应用凭证或临时 accessToken。保存后再次调用 `get_setup_status` 确认 `configured`。该值检查配置是否齐全，外部权限在实际调用时验证。凭证在状态中仅显示是否已配置。
 
-配置保存在项目 `.npms/settings.json`，已被 `.gitignore` 忽略。状态查询只返回凭证是否已配置，不返回密钥。
+配置写入数据目录下的 `.npms/settings.json`。从源码执行时，未设置 `AUTONPMS_HOME` 则使用仓库根目录。配置优先级从高到低为进程环境变量、`.npms/settings.json`、数据目录的 `.env`、内置默认值。
+
+Git 作者可通过 `configure_autonpms` 的 `author` 字段或 `AUTOWONDER_AUTHOR` 设置，格式为 `姓名 <邮箱>`。新分析会记录生效值，验收会核对每个交付分支 HEAD 的 Git Author。详见[使用手册中的 Git 作者配置](plugins/autonpms/USER_GUIDE.md#git-作者)。
 
 ## 工作空间仓库与本地验收
 
-宿主会话通过 AutoWonder 的 `list_repos` 获取目标工作空间仓库，按 ID 选择仓库，目标分支取 defaultBranch。建单前重新查询，仓库名称、分支或工作空间变化时需重新确认。旧版仅有本地路径的待审批记录需重新整理。NPMS_REPOSITORIES 仅用于本地验收，可用 repoId 指定工作空间仓库 ID。
+宿主会话通过 AutoWonder 的 `list_repos` 获取目标工作空间仓库，按 ID 选择仓库，目标分支取 `defaultBranch`。建单前重新查询，仓库名称、分支或工作空间变化时需重新确认。旧版仅有本地路径的待审批记录需重新整理。
+
+`NPMS_REPOSITORIES` 配置本地验收及代码平台映射。每个工作空间仓库需要唯一匹配的本地目录，优先填写 `repoId`，省略时按本地目录名匹配工作空间仓库名。验收使用本地仓库的 `origin` 识别远端，`cnb.cool` 默认使用 `cnb` MCP。可用 `gitMcp` 指定平台服务名，设为 `false` 关闭该仓库的自动评审。
+
+```dotenv
+NPMS_REPOSITORIES='[{"path":"D:/example/web","branch":"main","repoId":42}]'
+```
+
+## 扫描规则
 
 在管理面板展开“扫描规则”，保存后下轮扫描生效。项目优先读取所属项目，缺失时使用所属产品。关键词按包含匹配，多个词用中英文逗号分隔，同组命中任一即可，排除优先。项目、标题、时间以及原有的编号、优先级、类型、创建人、指派人和状态需同时满足。留空不限。
 
@@ -86,12 +93,11 @@ codex plugin add autonpms@autonpms
 时间字段支持创建时间 `createdAt`（默认）、指派时间 `assignedAt` 和最后修改时间 `updatedAt`。最近 N 天按北京时间计算，包含今天。可用 YYYY-MM-DD 格式的 `startDate` 和 `endDate` 限定日期，含首尾两天，同时设置时取交集。设置日期条件后，缺少所选时间的记录会跳过。MCP 工具 `set_bug_filters` 替换整个规则对象，修改前需读取 `get_setup_status` 保留其他字段。
 
 ```dotenv
-NPMS_REPOSITORIES='[{"path":"<repository-path>","branch":"<target-branch>"}]'
 NPMS_LIMIT=0
 NPMS_POLL_INTERVAL_MS=300000
 ```
 
-`NPMS_LIMIT=0` 表示采集所有页面，否则表示最多读取的缺陷条数。
+`NPMS_LIMIT=0` 表示采集所有页面。正整数限制筛选前最多读取的缺陷条数。
 
 ## 首次登录
 
@@ -99,9 +105,13 @@ NPMS_POLL_INTERVAL_MS=300000
 npm run npms:login
 ```
 
-也可在管理面板点击“扫码登录”。请在 5 分钟内完成认证。服务会自动关闭扫码窗口并在后台复核登录状态。巡检和回写默认无界面运行，登录失效时不会主动弹窗。退出管理服务或服务端凭证到期后可能需要重新认证。需要观察浏览器调试时才设置 `NPMS_HEADLESS=false`。
+也可调用 `open_npms_login` 或在管理面板点击“扫码登录”。请在 5 分钟内完成认证。默认无界面模式下，扫码成功后服务关闭扫码窗口并在后台复核登录状态。巡检和回写默认无界面运行，登录失效后通过同一入口重新扫码。需要观察浏览器调试时可设置 `NPMS_HEADLESS=false`。
 
 登录失效提醒默认关闭。在 .env 设置 `NPMS_LOGIN_REMINDER=true` 可使用已配置的钉钉机器人提醒，同一进程内连续失效仅成功发送一次。修改插件代码后，当前 Claude Code 会话需通过 `/mcp` 重连 autonpms 或重启客户端以加载新的 MCP 代码。
+
+NPMS 登录失效时，新缺陷采集、本轮建单和 NPMS 回写待扫码后恢复。已关联工单的巡检、恢复、验收、MR 处理以及已满足条件的工单关闭继续执行。
+
+Codex、Claude Code 和源码命令可共用同一个 `AUTONPMS_HOME` 及浏览器配置目录。关闭客户端后，常驻管理服务仍可复用已登录的 Chromium。退出管理服务或浏览器时，临时会话 Cookie 可能随浏览器关闭而清除。服务端会话到期后需要重新扫码。
 
 ## 只读检查
 
@@ -111,7 +121,9 @@ npm run npms:check
 
 检查会读取 `assignedTo` 页面的缺陷列表，并打开最多 5 条详情。诊断截图保存到 `artifacts/npms/`。该命令仅用于诊断。
 
-也可以使用快照命令保存结构化缺陷结果：
+## 快照与持续采集
+
+使用快照命令保存结构化缺陷结果。配置钉钉通知后，该命令也会尝试向接收人发送尚未通知的缺陷发现提醒。
 
 ```powershell
 npm run npms:snapshot
@@ -119,27 +131,51 @@ npm run npms:snapshot
 
 快照会读取各页详情，筛选未解决缺陷，将结果写入 `artifacts/npms/last-check.json`，并以缺陷编号维护 `artifacts/npms/bug-state.json`。重复巡检会更新最近发现时间。
 
-`npm run npms:watch` 每隔 `NPMS_POLL_INTERVAL_MS` 毫秒采集一次，适合后台更新本地缺陷快照。完整的模型分析和钉钉通知由宿主 Agent 调度 Skill 执行。
+只需更新本地快照和状态时，可调用 `scan_bugs`。源码命令 `npm run npms:watch` 会持续调用同一采集流程，每次结束后等待 `NPMS_POLL_INTERVAL_MS` 毫秒。完整的分析、建单确认和交付跟踪由宿主会话执行。
 
 ## 按需唤醒模型
 
-定时巡检启动模型后，至少间隔 15 分钟，且下一轮仅本地扫描。新钉钉消息不受此限制，已生成的回复由后台直接重发。跨 MCP 连接继续巡检时传入原 `runId`；后台执行器退出后释放未完成轮次，手动巡检空闲 15 分钟回收，单轮上限 1 小时。
+后台调度默认关闭。在面板选择 Claude Code 或 Codex 并点击“应用”，也可将 `AUTONPMS_AGENT` 设为 `claude`、`codex` 或 `off`。所选 CLI 需可从 PATH 启动，已登录并安装插件，且具备所需 MCP 的非交互权限。管理服务持续运行时，关闭交互会话后仍可调度。
 
-在面板选择“后台调度”中的 Claude Code 或 Codex，点击“应用”。默认关闭，也可配置 `AUTONPMS_AGENT=claude`、`codex` 或 `off`。所选 CLI 需已登录并安装插件、配置 MCP 和非交互权限。
+### 自动循环巡检命令
 
-默认每 5 分钟本地采集一次，空闲时不启动模型。有待分析、待通知、钉钉批准待建单或在途工单时才启动单轮巡检。启用 `DINGTALK_REPLIES=true` 后，授权单聊通过 Stream 推送，入队即唤醒消息处理。详见[钉钉回复审批](plugins/autonpms/USER_GUIDE.md#钉钉回复审批)。
+通过客户端安装插件后，在任一会话中输入“调用 AutoNPMS 的 `open_dashboard`，返回管理面板地址”。打开面板，把“后台调度”设为要执行巡检的 **Codex** 或 **Claude Code**，点击“应用”。
 
-升级时取消已有 AutoNPMS `/loop`、Cron 和外部重复任务，更新插件并重启管理服务。手动单次巡检仍可用 `/autonpms:autonpms tick` 或 `$autonpms tick`，单次处理消息将 `tick` 换成 `inbox`。
+使用源码时，在仓库根目录执行下面对应的一组 PowerShell 命令。首条命令停止已运行的管理服务，使新进程读取本次指定的执行器。若服务正忙，等当前任务结束后重新执行。使用独立安装的数据时，先让终端的 `AUTONPMS_HOME` 指向同一数据目录。
+
+**Codex**
+
+```powershell
+npm run daemon -- shutdown
+$env:AUTONPMS_AGENT = 'codex'
+npm run daemon -- panel
+```
+
+**Claude Code**
+
+```powershell
+npm run daemon -- shutdown
+$env:AUTONPMS_AGENT = 'claude'
+npm run daemon -- panel
+```
+
+在面板查看执行器和最近日志，或在源码目录运行 `npm run daemon -- status` 和 `npm run daemon -- logs`。通过环境变量指定执行器时，面板会锁定该选项。要改为由面板保存设置，先停止服务，在 PowerShell 中执行 `Remove-Item Env:AUTONPMS_AGENT -ErrorAction SilentlyContinue`，再启动服务并在面板应用所选执行器。停止循环时，面板配置可选“关闭”，环境变量配置可将值改为 `off` 后重启服务。
+
+### 调度行为
+
+启用后先处理钉钉积压，再执行本地扫描。默认一轮结束后等待 5 分钟再扫描。有待分析、待通知、钉钉批准待建单或需继续跟进的工单时，定时任务才启动模型。两次定时唤醒至少间隔 15 分钟，唤醒后的下一次定时扫描仅采集。
+
+开启钉钉 Stream 回复后，授权接收人的新单聊消息入队即触发调度，当前任务结束后优先处理消息。后台可直接重发已保存的回复。关闭后台调度时仍可接收并回执，通过 `inbox` 手动处理队列。详见[钉钉回复审批](plugins/autonpms/USER_GUIDE.md#钉钉回复审批)。
+
+升级时取消已有 AutoNPMS `/loop`、Cron 和外部重复任务，更新插件并重启管理服务。手动单次巡检在 Codex 中输入 `$autonpms tick`，在 Claude Code 中输入 `/autonpms:autonpms tick`。单次处理消息将 `tick` 换成 `inbox`。
 
 ## 本机管理面板
 
-`npm run daemon -- panel` 启动[控制台](http://127.0.0.1:17321)。也可通过 open_dashboard 启动。status、logs 和 shutdown 分别用于查询、日志和退出，install / uninstall 仅管理 Windows 登录时启动面板。旧 start 命令兼容为启动面板。
+`npm run daemon -- panel` 或 `open_dashboard` 启动管理服务并返回面板地址。源码命令可将 `panel` 换成 `status`、`logs` 或 `shutdown` 以查询状态、查看日志或停止服务，也可用 `install` 和 `uninstall` 管理 Windows 登录自启。旧命令 `start` 等同于 `panel`。默认面板地址为 [127.0.0.1:17321](http://127.0.0.1:17321)。
 
-面板显示后台调度、当前轮次及历史结果，保存扫描间隔后自动重新计时。begin_inspection 和 finish_inspection 登记每轮。服务每 15 秒更新心跳，巡检时 MCP 每 30 秒上报会话心跳，最长维持一小时，超过两分钟无心跳记为失联。仅信任本机用户，不要代理到公网。
+面板显示后台调度、当前轮次和最近日志。保存扫描间隔后重新计时。使用 `begin_inspection` 返回的同一个 `runId` 执行本轮扫描、工单异常处理、建单领取和 `finish_inspection`，跨 MCP 连接继续时也传入原编号。管理服务每 15 秒检查巡检状态，手动巡检空闲超过 15 分钟或任一轮超过 1 小时会被回收。后台执行器退出时会释放该执行器尚未结束的轮次。面板仅供本机使用。
 
-点击缺陷标题可查看分析和审批建单，批准后在交互会话中要求插件通过 get_approved_workitem 继续处理。
-
-配置钉钉机器人后，快照命令可以通知尚未发送过发现通知的缺陷，插件则发送分析完成后的建单确认提示。
+点击缺陷标题可查看分析并审批建单。面板批准后，在交互会话中指定缺陷编号，通过 `get_approved_workitem` 继续处理。
 
 ### 企业机器人单聊通知
 
@@ -153,7 +189,7 @@ DINGTALK_APP_SECRET=应用ClientSecret
 DINGTALK_TIMEOUT_MS=10000
 ```
 
-多个接收人以逗号分隔。应用凭证用于自动获取并刷新 accessToken。已有临时 accessToken 时也可配置 `DINGTALK_ACCESS_TOKEN`。填写 RobotCode 后优先使用企业机器人单聊方式。
+多个接收人以逗号分隔。应用凭证用于自动获取并刷新 accessToken。仅发送通知时也可配置临时 `DINGTALK_ACCESS_TOKEN`。接收单聊审批需要发布钉钉 Stream 配置、填写应用 Client ID、Client Secret 和 RobotCode，并通过 `configure_autonpms` 设置 `dingTalkReplies=true` 或配置 `DINGTALK_REPLIES=true`。
 
 运行以下命令发送一条独立测试通知，无需登录 NPMS。
 
@@ -170,7 +206,7 @@ DINGTALK_TIMEOUT_MS=10000
 DINGTALK_AT_MOBILES=13800000000,13900000000
 ```
 
-`DINGTALK_SECRET` 用于机器人加签，未启用加签时留空。`DINGTALK_TIMEOUT_MS` 控制通知请求超时时间，设置为 `0` 可关闭超时。成功发送后记录通知时间，失败时保留待重试状态。旧版状态文件缺少通知成功记录，因此升级后的首次快照可能重新通知仍未解决的历史缺陷。
+`DINGTALK_SECRET` 用于机器人加签，未启用加签时留空。`DINGTALK_TIMEOUT_MS` 控制通知请求超时，设为 `0` 时关闭超时。群 Webhook 用于发出通知，首次配置检查和单聊回复审批需要企业机器人。通知成功后记录发送时间，失败时保留待重试状态。
 
 ## MCP 工具和处理状态
 
@@ -182,16 +218,20 @@ DINGTALK_AT_MOBILES=13800000000,13900000000
 | `save_analysis` | 保存问题现象、复现步骤和预期结果，验证命令仅供本地验收 |
 | `notify_analysis` | 发送钉钉建单确认提示 |
 | `confirm_workitem_creation` | 记录真人建单确认并生成 AutoWonder 请求 |
-| `record_workitem_created` | 回写 AutoWonder 工单编号 |
+| `get_approved_workitem` / `claim_dingtalk_workitem` | 分别继续交互审批和钉钉审批的待建单请求 |
 | `prepare_delivery` | 根据真实工单号生成已审批的开工、验收和 QA 文档 |
-| `record_pull_request` | [验收后通过代码平台 MCP 发起评审](plugins/autonpms/USER_GUIDE.md#巡检发起合并请求)，保存请求编号和链接 |
+| `record_workitem_created` | 分配成功后记录 AutoWonder 工单编号 |
 | `record_workitem_status` | 识别异常，返回本轮补传或原轮次重试动作，无法恢复时钉钉提醒 |
-| `run_validation` / `save_validation` | 传入 id 执行验收或复验，结果由执行器判定 |
-| `notify_validation` | 发送待确认合入提示 |
+| `workitem_queue` / `submit_local_delivery` | 查看本地接手及待关闭事项，登记本地交付 |
+| `run_validation` / `save_validation` | 按缺陷 `id` 执行验收或复验 |
+| `notify_validation` | 发送验收通过摘要 |
+| `record_pull_request` | 记录代码平台返回的 MR 并尝试发送 MR 审批通知 |
+| `merge_queue` / `resolve_merged_bugs` | 查询待合入及待回写事项，按缺陷回写 NPMS |
+| `record_workitem_closed` | 复核 AutoWonder 已关闭后记录工单状态 |
 
-缺陷分析保存到 `artifacts/npms/analysis/<缺陷编号>.md`。状态依次为 `pending-analysis`、`pending-notification`、`awaiting-create-approval`、`create-approved`、`workitem-created`、`workitem-in-progress`、`pending-validation` 和 `pending-merge-approval`，拒绝建单、交付取消或验收失败时分别为 `create-rejected`、`workitem-canceled` 和 `validation-failed`。多个缺陷可以同时等待人工确认。巡检或状态更新异常退出后，如果 `state.lock` 仍然存在，在确认其中记录的进程已退出后可以移除该文件。
+缺陷分析默认保存到数据目录的 `artifacts/npms/analysis/<缺陷编号>.md`。主流程从 `pending-analysis` 经待通知、待审批、已建单等状态进入 `pending-validation`。验收通过后为 `pending-merge-approval`，这个状态也包含等待创建 MR 的记录。查看 `list_bugs` 返回的 `pulls` 可确认是否已有 MR。NPMS 确认已解决后为 `resolved`，AutoWonder 关闭单独记录。计划不全、验收失败或工单取消时分别为 `pending-plan`、`validation-failed` 和 `workitem-canceled`。
 
-`confirm_workitem_creation` 只有在钉钉通知返回 `sent=true` 且状态为 `awaiting-create-approval` 时才允许通过。通知发送失败时禁止创建工单，必须保留待重试状态。返回的工单请求应交给 AutoWonder MCP 执行。创建工单时先调用 `prepare_delivery`，更新工单正文并上传需求、原图和三份交付文档，复核后分配数字员工，最后调用 `record_workitem_created`。
+建单审批要求钉钉通知已成功发送且缺陷为 `awaiting-create-approval`。批准后，先检查是否已有工单。新建时通过 AutoWonder MCP 创建未分配工单，拿到真实工单号后调用 `prepare_delivery`。更新工单正文，上传需求、原图和 `implementation-plan.md`、`acceptance.md`、`qa-config.md`。逐项核对上传结果后分配数字员工，再调用 `record_workitem_created`。材料上传中断时复用已保存的 `preparedId` 继续。
 
 开发分支遵循数字员工在线流程，例如 `fix/aw-{workitemId}-{slug}`，建单后使用实际 AutoWonder 工单号。旧工单验收沿用原分支。起点、基线提交、验收范围或 QA 条件缺失时，保存为 `pending-plan`，补齐后再审批。
 
@@ -199,20 +239,21 @@ DINGTALK_AT_MOBILES=13800000000,13900000000
 
 ## 自动验收
 
-当前会话调用 `finish_inspection` 时会执行本地状态为 DONE 且处于 pending-validation 的工单验收，即使本轮采集失败也会执行。返回的 validations 包含每条缺陷的结果和报告路径。重复上报相同交付不会重复验收。失败后可向 `run_validation` 传入缺陷 id 复验，或在重新交付后自动验收。save_validation 保留为执行入口，旧客户端传入的判定不再生效。
+调用 `finish_inspection` 时会执行验收队列，包括状态为 `pending-validation` 的 AutoWonder `DONE` 交付和已提交的本地交付。即使本轮采集失败，收尾时也会处理已有待验收项。返回值 `validations` 包含结果和报告路径。重复上报同一次远程交付会沿用已有结果。失败后可向 `run_validation` 传入缺陷 `id` 复验，重新交付也可触发自动验收。`save_validation` 是同一执行入口。
 
-本机配置 `.npms/validation.json` 示例（path 必须与候选仓库一致）：
+在数据目录的 `.npms/validation.json` 中配置验收命令。以下示例适用于使用 Node.js 内置测试框架且无需安装依赖的仓库，`path` 与 `NPMS_REPOSITORIES` 中的路径一致。
 
 ```json
 [
   {
     "path": "D:/example/web",
-    "prepare": ["npm", "ci", "--ignore-scripts"],
-    "commands": { "npm test": ["npm", "test"] }
+    "commands": { "node --test": ["node", "--test"] }
   }
 ]
 ```
 
-命令数组依次填写可执行文件及参数。Windows 请使用 node.exe 和 npm-cli.js 的绝对路径，或为 Maven 配置固定的 cmd.exe /d /c mvn.cmd test 参数。可选 prepare 先执行。只对可信仓库启用，测试和构建会以当前用户身份运行仓库代码，临时目录不提供安全沙箱。
+命令数组依次填写可执行文件及参数。可用 `prepare` 配置先行执行的准备命令。Windows 上调用 npm 脚本时，可在数组中指定 `node.exe`、`npm-cli.js` 的绝对路径及 npm 参数。验收命令以当前用户身份运行，只为可信仓库配置。
 
-优先克隆 origin 的开发分支，没有 origin 时克隆本地分支。每条命令限时 10 分钟，任一失败即停止。每个仓库都要有匹配项，所有 testCommands 都须命中配置。通过仅代表配置的检查成功，未覆盖的业务标准需在合入前人工核对。结果见 artifacts/npms/analysis/<编号>-validation.md。下轮 Agent 负责待合入通知。
+优先从 `origin` 克隆交付分支。没有 `origin` 时从本地仓库克隆。每个仓库至少要有一项匹配的检查，分析中的全部 `testCommands` 都须匹配配置中的命令名。准备和检查命令每条限时 10 分钟，任一失败即停止。报告默认保存在 `artifacts/npms/analysis/<缺陷编号>-validation.md`，未覆盖的业务标准需在合入前人工核对。
+
+巡检正常完成或仅因 NPMS 登录而推迟采集时，`finish_inspection` 的 `pulls` 会列出已通过验收且符合条件的交付。待扫码标记为 `npmsScanDeferred`，验收失败单独出现在 `validations` 中。宿主会话在同一轮通过代码平台 MCP 查重、创建或复用 MR，再调用 `record_pull_request` 触发 MR 审批通知。详见[巡检发起合并请求](plugins/autonpms/USER_GUIDE.md#巡检发起合并请求)。

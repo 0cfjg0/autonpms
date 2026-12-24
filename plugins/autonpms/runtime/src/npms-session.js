@@ -90,8 +90,19 @@ export class NpmsSession {
         throw new Error('等待钉钉扫码，请完成登录后重试');
       }
       const headless = !login && config.headless;
-      if (!this.browser || this.browser.page.isClosed() || this.browser.headless !== headless ||
-          this.profile !== config.profileDir || this.url !== config.npmsUrl) {
+      const reusable = this.browser && !this.browser.page.isClosed() &&
+        this.profile === config.profileDir && this.url === config.npmsUrl;
+      if (login && reusable && this.browser.headless) {
+        await this.browser.openAssignedBugs();
+        if (await this.browser.isLoggedIn(1000)) {
+          await this.finishLogin(this.browser);
+          return this.status;
+        }
+        if (!(await this.browser.needsLogin())) {
+          throw new Error('无法识别 NPMS 缺陷列表，请稍后重试');
+        }
+      }
+      if (!reusable || this.browser.headless !== headless) {
         await this.openBrowser(headless);
       }
       const browser = this.browser;
@@ -100,6 +111,9 @@ export class NpmsSession {
       }
       await browser.openAssignedBugs();
       if (!(await browser.isLoggedIn(login ? 1000 : 10000))) {
+        if (!(await browser.needsLogin())) {
+          throw new Error('无法识别 NPMS 缺陷列表，请稍后重试');
+        }
         if (login) {
           this.waitForLogin(browser);
           return this.status;

@@ -55,9 +55,20 @@ export class NpmsBrowser {
   }
 
   async openAssignedBugs() {
-    await this.page.goto(config.npmsUrl, { waitUntil: 'domcontentloaded' });
+    const response = await this.page.goto(config.npmsUrl, { waitUntil: 'domcontentloaded' });
+    if (response?.status() >= 400) {
+      throw new Error('NPMS 缺陷列表加载失败，HTTP ' + response.status());
+    }
     await this.page.waitForLoadState('networkidle').catch(() => {});
     return this.page.url();
+  }
+
+  async needsLogin(page = this.page) {
+    const url = new URL(page.url());
+    const target = new URL(config.npmsUrl);
+    return url.origin !== target.origin ||
+      /^(login|logout)$/i.test(url.searchParams.get('f') || '') ||
+      await page.locator('input[type="password"]').count() > 0;
   }
 
   async isLoggedIn(timeout = 10000) {
@@ -89,7 +100,7 @@ export class NpmsBrowser {
     const bugs = new Map();
     while (true) {
       if (!(await this.isLoggedIn())) {
-        throw new Error('采集过程中 NPMS 登录态失效。');
+        throw new Error(await this.needsLogin() ? '采集过程中 NPMS 登录态失效。' : '采集过程中无法识别 NPMS 缺陷列表。');
       }
       const rows = await this.page.locator('table tbody tr').evaluateAll((elements) => elements.flatMap((row) => {
         const cells = [...row.querySelectorAll('td')].map((cell) => cell.innerText.trim());
@@ -340,7 +351,7 @@ export class NpmsBrowser {
       await detailPage.waitForLoadState('networkidle').catch(() => {});
       const title = await detailPage.title();
       const text = (await detailPage.locator('body').innerText()).trim();
-      if (new URL(detailPage.url()).origin !== new URL(config.npmsUrl).origin) {
+      if (await this.needsLogin(detailPage)) {
         throw new Error('读取缺陷详情时 NPMS 登录态失效。');
       }
       const status = text.match(/(?:Bug\s*状态|缺陷状态)[\t ]+([^\r\n]+)/i)?.[1]?.trim() ?? '';

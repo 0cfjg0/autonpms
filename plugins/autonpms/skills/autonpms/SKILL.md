@@ -29,7 +29,7 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 - 管理服务定时在本地采集，按需唤醒 tick。Stream 入队主动唤醒 inbox。禁止创建 /loop、Cron 或其他轮询任务。升级时提醒用户取消旧的 AutoNPMS 循环。普通调用和 tick 都只巡检一轮。
 - 巡检前调用 begin_inspection 保存 runId 和 approvedIds，冲突时跳过。执行下列流程后始终调用 finish_inspection(runId, ok)，失败或未完成时 ok=false。仅本地修复任务可修改和提交对应缺陷分支。禁止替用户审批或未经钉钉审批合入。仅在获得用户通知授权时发送消息。
 - 每轮扫描成功后，逐条处理 approvedIds 中钉钉真人批准的缺陷。先核对当前指派、仓库与分支、AutoWonder 可用性和是否已有同编号工单，确认可继续后调用 claim_dingtalk_workitem(id, runId, workspace)。仅使用领取成功返回的参数执行第 7 步，每条独立建单、上传、分配并回写。单条失败不影响其他条目。领取失败、结果不明或已存在工单时禁止重复创建，报告待核对的编号。定时执行仅允许此入口建单，不得调用 confirm_workitem_creation 或 get_approved_workitem 绕过领取。
-- begin_inspection 成功后先对返回的 tracked 每条执行下方工单巡检，优先恢复异常，再采集新缺陷。即使采集失败也调用 finish_inspection，它会自动执行待验收队列。检查返回的 validations，汇报失败原因和报告路径。对本轮通过或此前 pending-merge-approval 缺少 validationNotifiedAt 的缺陷，按授权调用 notify_validation。
+- begin_inspection 成功后先对 tracked 执行工单巡检，再采集新缺陷。NPMS 登录失效或正在扫码时，跳过本轮新缺陷采集、基于本轮采集的建单以及需登录的 NPMS 回写。继续执行已关联工单的状态核对、异常恢复、本地接手、验收、MR 处理和已满足关闭条件的工单。始终调用 finish_inspection，检查 validations 并继续处理 pulls，即使本轮返回 npmsScanDeferred=true 或 ok=false。按授权发送验收通知，并单独汇报待扫码事项。
 
 用户在交互会话要求继续处理面板已批准的缺陷时，用 `get_approved_workitem` 取回请求，核对是否已有工单后继续第 7 步。
 
@@ -67,7 +67,7 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 
 先比较最近打回时间与本轮工单创建时间。新反馈不得沿用旧 MR、旧审批或旧工单回写；旧单已解决并关闭的，重新采集后按新缺陷分析、审批、建单。外部已合入的同一 MR 如追加了提交，须核实原始正文的双编号关联，更新本机目标分支远端跟踪引用，确认原验收提交是实际源提交的祖先，且目标分支包含实际源提交。仅限外部合入对账，禁止将旧审批用于新提交的合入操作。
 
-回写前逐条核对原缺陷和工单。调用 get_workitem_delivery_progress(id=工单号,workspaceId) 取 totalDurationMs 原值，再用 list_workitem_comments 读取开发完成和评审记录，按缺陷号、交付分支或提交排除串单。模型据此提炼一句缺陷原因，说明触发条件及导致错误的逻辑，禁止照抄标题、现象或需求，证据不足则保留待处理并说明。调用 resolve_merged_bugs，details 每项传 id、workitemId、totalDurationMs 和 cause。插件自动换算为小时并保留两位小数，选择首个有效解决版本，备注填入 AutoWonder 工单链接。回读已解决状态及链接才算成功。
+回写前逐条核对原缺陷和工单。调用 get_workitem_delivery_progress(id=工单号,workspaceId) 取 totalDurationMs 原值，再用 list_workitem_comments 读取开发完成和评审记录，按缺陷号、交付分支或提交排除串单。模型据此提炼一句缺陷原因，说明触发条件及导致错误的逻辑，禁止照抄标题、现象或需求，证据不足则保留待处理并说明。调用 resolve_merged_bugs，details 每项传 id、workitemId、totalDurationMs 和 cause。插件自动换算为小时并保留两位小数，选择首个有效解决版本，备注填入 AutoWonder 工单链接。回读已解决状态及链接才算成功。返回 deferred=true 时保留待回写，继续处理其余巡检事项，下轮登录恢复后重试。
 
 每轮完成 tracked 状态复查后、扫描前调用 merge_queue。只对本轮核实仍为 DONE 或已由本地接手并验收通过的 PENDING_DECISION 且钉钉已批准的 tasks 执行合并。未能核实则跳过该项。逐项处理，汇报 unsent 和失败原因。
 
@@ -96,10 +96,10 @@ description: 理解钉钉自然语言消息，处理查询、追问和审批。�
 
 每轮及每次 resolve_merged_bugs 成功后再次读取 workitem_queue.close。逐条用 get_workitem 核对工作空间、标题中的缺陷号及实时状态，用 get_status_template 查实际关闭节点及允许路径。已关闭仅补记；验证中可直接关闭时调用 transition_workitem(id,workspaceId,toNodeId)。不得把取消当关闭，不跳过必需验证。重新 get_workitem 确认已关闭后调用 record_workitem_closed，传实际 id（缺陷号）、workspaceId、workitemId、templateId、statusNodeId、statusName。失败保留待办，下轮先复查再重试。
 
-1. 从 list_bugs(includeHistorical=true) 取 workspaceId 和 workitemId。除 resolved、workitem-canceled 和 workitem-deleted 外逐条调用 AutoWonder get_workitem(id=workitemId, workspaceId)，包括已进入验收的工单。只有平台明确确认删除，或在确认工作空间及访问权限有效后按编号连续两次明确返回工单不存在，才调用 report_workitem_issue(id=缺陷编号, workspaceId, workitemId, kind=DELETED, reason=删除依据)。禁止根据列表缺失、通用 404、无权限、网络超时、执行记录缺失或取消推断删除。删除后停止旧工单处理。如果返回 pending-analysis，本轮立即按第 2 至 5 步重新读取缺陷、分析并按授权通知，必须重新审批。返回 workitem-deleted 时等待下一次扫描命中，禁止沿用旧审批或直接重建。
-2. 逐条查询 get_workitem、get_workitem_delivery_progress 和 get_delivery_recovery。卡住、异常、待决策或上轮恢复中的工单须查最新正式执行、list_workitem_comments 和 list_workitem_documents。过滤评论交互，不将历史失败当作当前失败。查询失败先重查，不以超时推断故障。
+1. 从 begin_inspection 的 tracked 获取已关联工单，包括已进入验收的工单。只有平台明确确认删除，或在确认工作空间及访问权限有效后按编号连续两次明确返回工单不存在，才调用 report_workitem_issue(id=缺陷编号, workspaceId, workitemId, kind=DELETED, reason=删除依据)。禁止根据列表缺失、通用 404、无权限、网络超时、执行记录缺失或取消推断删除。删除后停止旧工单处理。如果返回 pending-analysis，本轮立即按第 2 至 5 步重新读取缺陷、分析并按授权通知，必须重新审批。返回 workitem-deleted 时等待下一次扫描命中，禁止沿用旧审批或直接重建。
+2. 优先按工作空间分批读取 get_workitem_metadata，每批最多 50 条。用 get_workitem 核实批量返回缺失的编号及需要详细判断的工单。对验证中、待决策、异常或恢复中的工单优先读取 get_delivery_recovery，按最新一次正式执行判断，过滤评论交互。结论需要交付或测试证据时再查 get_workitem_delivery_progress、list_workitem_comments，排查附件缺漏时查 list_workitem_documents。单条查询失败先重查，仍失败时记下工单号并继续处理其他工单。
 3. 每轮都调用 record_workitem_status，传 id、workspaceId、workitemId、真实 statusCategory、health、healthReason、sdlcId、脱敏 summary。异常时带上 documents（name、size）和 recovery 原始 closed、按时间顺序的 executions（dispatchId、status、resumeMode、retryable）。人工暂停、人工取消意图必须传 manualPause=true。待决策按真实 PENDING_DECISION 传入并概括待决定事项。只对已确认异常而平台未返回 health 的情况使用 report_workitem_issue。
-4. 返回 upload 时，在本轮立即使用 workitem_cli_upload_token 和 CLI 仅补传返回的 files，复查附件，再提交最新状态。若返回 action，必须在本轮直接调用 AutoWonder control_delivery，原样传入返回参数，只允许 retry，严禁 force、restartLatest、重开或重新分配。补传或重试后立即回查真实执行及工单状态，提交 record_workitem_status。若仍处于恢复排队中或尚未取得新执行记录，保留恢复中等待下轮核对。明确重试失败时调用 report_workitem_issue(kind=RETRY_FAILED) 附脱敏原因。禁止用重复上报代替执行动作。
+4. 返回 upload 时，在本轮立即使用 workitem_cli_upload_token 和 CLI 仅补传返回的 files，复查附件，再提交最新状态。若返回 action，本轮调用 AutoWonder control_delivery，原样传入返回的 retry 参数，随后回查工单和正式执行。继续排队或运行时保留恢复记录。发现已领取的恢复执行终止失败时，提交最新执行状态和实际失败原因；明确重试动作失败时调用 report_workitem_issue(kind=RETRY_FAILED)。下一轮继续核对恢复中的工单。
 5. 仅在平台确认正常后解除异常。人工决策、无权限或缺少经确认的资料时保留人工交接，插件发送一次钉钉提醒，发送失败下轮重试。逐条汇总结果，单条异常不影响其余工单。
 
 首次配置完成后，在交互会话调用 open_npms_login 打开扫码窗口，通过 get_daemon_status 查看登录结果。首次运行会自动准备 Chromium，无需项目源码或手动安装依赖。登录失效时提示用户通过面板扫码登录。定时任务不主动弹出扫码窗口。

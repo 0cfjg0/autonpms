@@ -47,7 +47,9 @@ async function request(action, state) {
   });
   const data = await json(response);
   if (response.statusCode < 200 || response.statusCode >= 300 || data.instance !== state.instance) {
-    throw new Error(data.error || '管理端口被其他服务占用');
+    const error = new Error(data.error || '管理端口被其他服务占用');
+    error.code = data.code;
+    throw error;
   }
   return data;
 }

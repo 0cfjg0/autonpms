@@ -175,7 +175,8 @@ export function startServer() {
         if (name === 'finish') {
           const total = Number(params.get('total'));
           const passed = Number(params.get('passed'));
-          const summary = total > 0 ? '，自动验收通过 ' + passed + '/' + total : '';
+          const summary = (total > 0 ? '，自动验收通过 ' + passed + '/' + total : '') +
+            (run.npmsScanDeferred ? '，NPMS 缺陷采集待扫码' : '');
           finish((params.get('ok') === 'true' ? '会话巡检完成' : '会话巡检异常') + summary);
         }
         break;
@@ -227,6 +228,7 @@ export function startServer() {
           if (current) {
             current.ids = null;
             current.scanning = true;
+            current.npmsScanDeferred = false;
           }
           try {
             const cached = current && state.phase === 'tick' ? scheduler.takeSnapshot() : null;
@@ -235,6 +237,14 @@ export function startServer() {
               requireRun(url.searchParams, owner).ids = result.bugs.map(bug => bug.id);
             }
             return res.end(JSON.stringify({ instance: state.instance, result, login: state.login }));
+          } catch (error) {
+            if (/登录态失效|等待钉钉扫码/.test(error.message)) {
+              if (current) {
+                current.npmsScanDeferred = true;
+              }
+              return res.writeHead(409).end(JSON.stringify({ error: error.message, code: 'NPMS_LOGIN_REQUIRED' }));
+            }
+            throw error;
           } finally {
             if (current) {
               current.scanning = false;
@@ -242,6 +252,9 @@ export function startServer() {
           }
         }
         await action(name, url.searchParams, owner);
+        if (name === 'prepare-finish') {
+          return res.end(JSON.stringify({ instance: state.instance, npmsScanDeferred: Boolean(run.npmsScanDeferred) }));
+        }
       }
       const data = await readState().catch(() => ({ bugs: {}, warning: '缺陷状态读取失败' }));
       const counts = {};

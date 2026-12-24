@@ -148,7 +148,11 @@ codex plugin add autonpms@autonpms
 
 1. 升级前在原会话取消 AutoNPMS 的一分钟消息循环和五分钟巡检循环，停用重复的外部计划和 `npms:watch`。更新并重载插件，重启管理服务。旧会话计划不会自动取消。
 2. 确认服务所在账号可从 PATH 启动已登录的 `claude` 或 `codex`，所选客户端在插件数据目录可使用 AutoNPMS、AutoWonder 和所需的 Git MCP。后台每次启动独立非交互会话，无法继承聊天里的临时授权。Claude 使用 `dontAsk`，Codex 使用 `workspace-write`，需要事先配置必要权限。
-3. 在面板“后台调度”选择 Claude Code 或 Codex 并应用。也可用 `AUTONPMS_AGENT=claude` 或 `codex`，默认 `off`。启用后立即检查积压并开始本地扫描。关闭交互会话不影响管理服务。选择“关闭”停止后续调度，正在执行的任务继续完成。
+3. 在 Codex 或 Claude Code 会话中输入“调用 AutoNPMS 的 `open_dashboard`，返回管理面板地址”。打开面板，在“后台调度”选择 Codex 或 Claude Code 并点击“应用”。启用后立即检查积压并开始本地扫描。关闭交互会话后，管理服务仍可调度。选择“关闭”可停止后续调度，正在执行的任务继续完成。
+
+从源码启动时，也可在 PowerShell 中设置 `$env:AUTONPMS_AGENT = 'codex'` 或 `$env:AUTONPMS_AGENT = 'claude'`，然后在仓库根目录运行 `npm run daemon -- panel`。已有服务需要先用 `npm run daemon -- shutdown` 停止。执行器由环境变量指定时，设为 `off` 并重启服务即可关闭调度。
+
+手动执行一轮时，Codex 输入 `$autonpms tick`，Claude Code 输入 `/autonpms:autonpms tick`。
 
 本地扫描默认每 5 分钟一次，空闲时不调用模型。新缺陷、待通知、钉钉已批准待建单、在途工单及待关闭任务会触发模型巡检，仍消耗额度。缺少计划的草稿可手动补充。建单和合入分别需要审批。
 

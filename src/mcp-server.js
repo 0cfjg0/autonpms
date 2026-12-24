@@ -120,7 +120,7 @@ server.registerTool('finish_inspection', {
   description: '结束本轮巡检，自动执行 DONE 工单的待验收队列并返回结果，即使巡检异常也需调用',
   inputSchema: { runId: z.string().uuid(), ok: z.boolean() }
 }, async ({ runId, ok }) => {
-  await manage('prepare-finish?runId=' + runId);
+  const { npmsScanDeferred = false } = await manage('prepare-finish?runId=' + runId);
   let validations = [];
   let completed = false;
   try {
@@ -133,8 +133,8 @@ server.registerTool('finish_inspection', {
     const passed = validations.filter(item => item.status === 'pending-merge-approval').length;
     await manage('finish?' + new URLSearchParams({ runId, ok: completed, passed, total: validations.length }));
   }
-  const pulls = completed ? pendingPulls((await readState()).bugs, getRepositories()) : [];
-  return result({ runId, ok: completed, validations, pulls });
+  const pulls = ok || npmsScanDeferred ? pendingPulls((await readState()).bugs, getRepositories()) : [];
+  return result({ runId, ok: completed, npmsScanDeferred, validations, pulls });
 });
 
 registerPulls(server, result);
@@ -500,7 +500,7 @@ server.registerTool('record_workitem_status', {
     statusCategory: z.enum(['NEW', 'IN_PROGRESS', 'PENDING_DECISION', 'DONE', 'CANCELED']),
     statusName: text.optional(),
     summary: text.optional(),
-    deliveryUpdatedAt: z.string().datetime().optional()
+    deliveryUpdatedAt: z.string().datetime({ offset: true }).optional()
   },
   annotations: { destructiveHint: false, openWorldHint: true }
 }, async input => {
@@ -535,7 +535,7 @@ async function recordNormalStatus({ id, statusCategory, statusName, summary, del
     }
     if (bug.analysis.issue && !['DONE', 'CANCELED'].includes(statusCategory)) {
       const execution = latestExecution(recovery);
-      const confirmed = execution ? ['RUNNING', 'SUCCEEDED'].includes(execution.status.toUpperCase()) :
+      const confirmed = execution ? execution.status.toUpperCase() === 'SUCCEEDED' :
         ['NORMAL', 'HEALTHY'].includes(health?.toUpperCase());
       if (!confirmed || !workitemId || !workspaceId) {
         return result({ id, status: bug.analysis.status, skipped: '等待确认恢复结果' });

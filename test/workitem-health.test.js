@@ -47,6 +47,10 @@ test('工单删除、原轮次恢复、故障提醒及去重', async t => {
   const queued = await call('record_workitem_status', { ...issue, recovery: { closed: false,
     executions: [{ dispatchId: 9, status: 'QUEUED', resumeMode: 'RECOVERY' }] } });
   assert.equal(queued.status, 'workitem-recovering');
+  const running = await call('record_workitem_status', { ...issue, recovery: { closed: false,
+    executions: [{ dispatchId: 9, status: 'RUNNING', resumeMode: 'RECOVERY' }] } });
+  assert.equal(running.status, 'workitem-recovering');
+  assert.equal((await readState()).bugs[42].analysis.issue.dispatchId, 7);
   assert.equal((await record('IN_PROGRESS')).status, 'workitem-in-progress');
   assert.ok((await readState()).bugs[42].analysis.lastIssue.resolvedAt);
 
@@ -82,6 +86,10 @@ test('工单删除、原轮次恢复、故障提醒及去重', async t => {
   const pending = { ...issue, statusCategory: 'PENDING_DECISION', sdlcId: 11475,
     recovery: { closed: false, executions: [{ dispatchId: 7, status: 'SUCCEEDED', resumeMode: null, retryable: false }] },
     documents: [{ name: 'acceptance.md' }, { name: 'qa-config.md' }] };
+  const active = await call('record_workitem_status', { ...pending, handoff: 'accept', revision: '9',
+    recovery: { closed: false, executions: [{ dispatchId: 9, status: 'RUNNING', resumeMode: null }] } });
+  assert.match(active.skipped, /排队或运行/);
+  assert.equal((await readState()).bugs[42].analysis.localTask, undefined);
   const supplement = await reportIssue(pending, notify);
   assert.deepEqual(supplement.upload.files.map(f => f.filename), ['implementation-plan.md']);
   assert.equal(sends, 3);

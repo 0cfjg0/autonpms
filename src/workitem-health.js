@@ -29,9 +29,14 @@ export const issueSchema = {
 const formalModes = new Set([null, 'COMMENT_REWORK', 'RECOVERY', 'RETURNING_WORKER']);
 const interactions = new Set(['COMMENT_INTERACTION', 'SIDE_INTERACTION', 'CANONICAL_INTERACTION']);
 const failures = new Set(['FAILED', 'ERROR', 'TIMEOUT', 'TIMED_OUT', 'STUCK']);
+const activeStatuses = new Set(['QUEUED', 'PENDING', 'DISPATCHING', 'RUNNING']);
 
 export function latestExecution(recovery) {
-  return recovery?.executions.findLast(item => !interactions.has(item.resumeMode));
+  return recovery?.executions?.findLast(item => !interactions.has(item.resumeMode));
+}
+
+function executionActive(execution) {
+  return activeStatuses.has(execution?.status.toUpperCase());
 }
 
 export function needsRecovery(input) {
@@ -68,6 +73,11 @@ export function reportIssue(input, notify = notifyMarkdown, scannedIds) {
       }
       return result();
     }
+    const execution = latestExecution(recovery);
+    if (kind === 'ABNORMAL' && executionActive(execution) &&
+        (input.statusCategory === 'PENDING_DECISION' || a.issue?.attemptedAt)) {
+      return { ...result(), skipped: '正式执行仍在排队或运行' };
+    }
     if (input.statusCategory === 'PENDING_DECISION' && kind === 'ABNORMAL' &&
         (a.localTask || ['workitem-created', 'workitem-in-progress', 'workitem-recovering', 'workitem-abnormal', 'workitem-decision'].includes(a.status)) &&
         !['resolved', 'workitem-canceled'].includes(a.status) && assignLocal(bug, input)) {
@@ -80,7 +90,6 @@ export function reportIssue(input, notify = notifyMarkdown, scannedIds) {
     if (!input.statusCategory || recovery?.closed || input.manualPause) {
       throw new Error('只处理开放且未人工暂停的在途工单');
     }
-    const execution = latestExecution(recovery);
     const issue = a.issue || { detectedAt: now };
     if (kind === 'RETRY_FAILED' && !issue.attemptedAt) {
       throw new Error('未记录恢复尝试');
